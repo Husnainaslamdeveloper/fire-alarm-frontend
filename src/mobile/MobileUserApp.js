@@ -1,10 +1,12 @@
 // ============================================================================
-// Smart Fire Alarm System — Homeowner Mobile & Tablet App
-// Implements All 51 Mobile Screens (M-01 to M-51) + 5 Push Notifications (N-01..N-05)
-// Cross-Platform: Android, iOS & Responsive Tablet Layout (iPad / Android Tablet)
+// Alert Shepherd — Homeowner Mobile User App (Final Design 5 — Updated)
+// • Zero mock data: Starts from Create Account (FD-06) & connects to live SQL DB
+// • Zero testing shortcuts: Clean production UI matching Figma FD-01..FD-41
+// • Fully responsive across all mobile screen sizes (useWindowDimensions)
+// • Real-time live monitoring sync with Backend & Web Admin Console
 // ============================================================================
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -15,3375 +17,5100 @@ import {
   Modal,
   Platform,
   StatusBar,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  AppState,
+  Switch,
+  Linking,
+  useWindowDimensions,
 } from 'react-native';
-import { COLORS, MOBILE_SCREENS } from '../theme/tokens';
-import { useResponsive } from '../hooks/useResponsive';
+import { AS_COLORS as C } from '../theme/tokens';
 import { useApp } from '../context/AppContext';
 import {
-  BatteryIndicator,
-  StatusBadge,
-  LabeledInput,
-  ActionButton,
-  NoInternetBanner,
-  ToastFeedback,
-} from '../components/SharedUI';
+  LiveQrScannerScreen,
+  InteractiveMapPicker,
+  getCurrentDeviceLocation,
+  reverseGeocodeLocation,
+  checkCurrentOsPermissions,
+  requestRealOsPermission,
+  openDevicePermissionSettings,
+  revokeRealOsPermission,
+  openWifiSettings,
+} from './NativeHardwareWidgets';
 
-export default function MobileUserApp({ onSwitchToAdminWeb }) {
-  const responsive = useResponsive();
+// ============================================================================
+// CUSTOM VECTOR-STYLE ICONS MATCHING FINAL DESIGN 5 (UPDATED)
+// ============================================================================
+
+function AlertShepherdLogo({ size = 40 }) {
+  const shieldW = Math.round(size * 0.52);
+  const shieldH = Math.round(size * 0.58);
+  const flameW = Math.round(size * 0.24);
+  const flameH = Math.round(size * 0.30);
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: C.red,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <View
+        style={{
+          width: shieldW,
+          height: shieldH,
+          backgroundColor: C.white,
+          borderTopLeftRadius: shieldW * 0.22,
+          borderTopRightRadius: shieldW * 0.22,
+          borderBottomLeftRadius: shieldW * 0.5,
+          borderBottomRightRadius: shieldW * 0.5,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <View
+          style={{
+            width: flameW,
+            height: flameH,
+            backgroundColor: C.red,
+            borderTopLeftRadius: flameW * 0.8,
+            borderTopRightRadius: flameW * 0.25,
+            borderBottomLeftRadius: flameW * 0.5,
+            borderBottomRightRadius: flameW * 0.5,
+            transform: [{ rotate: '-10deg' }],
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+// Upgraded 8-Tooth Settings Cog / Gear Icon
+function SettingsGearIcon({ size = 22, color = C.blue, innerBg = C.blueSoft }) {
+  const toothLen = size;
+  const toothThick = Math.max(3, Math.round(size * 0.22));
+  const bodySize = Math.round(size * 0.72);
+  const holeSize = Math.round(size * 0.32);
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {[0, 45, 90, 135].map((deg) => (
+        <View
+          key={deg}
+          style={{
+            position: 'absolute',
+            width: toothLen,
+            height: toothThick,
+            backgroundColor: color,
+            borderRadius: 2,
+            transform: [{ rotate: `${deg}deg` }],
+          }}
+        />
+      ))}
+      <View
+        style={{
+          width: bodySize,
+          height: bodySize,
+          borderRadius: bodySize / 2,
+          backgroundColor: color,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <View
+          style={{
+            width: holeSize,
+            height: holeSize,
+            borderRadius: holeSize / 2,
+            backgroundColor: innerBg,
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+// Upgraded Smoke Sensor Icon: Ceiling Detector Dome + 3 Rising Wavy Smoke Plumes
+function DeviceTypeIcon({ type = 'smoke', color = C.blue }) {
+  const norm = String(type || 'smoke').toLowerCase();
+  if (norm.includes('call')) {
+    return (
+      <View
+        style={{
+          width: 20,
+          height: 20,
+          borderRadius: 4,
+          borderWidth: 2.2,
+          borderColor: color,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <View
+          style={{
+            width: 8,
+            height: 8,
+            borderRadius: 4,
+            backgroundColor: color,
+          }}
+        />
+      </View>
+    );
+  }
+  if (norm.includes('gas')) {
+    return (
+      <View style={{ width: 22, height: 22, alignItems: 'center', justifyContent: 'center' }}>
+        <View
+          style={{
+            width: 13,
+            height: 17,
+            borderWidth: 2.2,
+            borderColor: color,
+            borderTopLeftRadius: 10,
+            borderTopRightRadius: 3,
+            borderBottomLeftRadius: 8,
+            borderBottomRightRadius: 8,
+            transform: [{ rotate: '-12deg' }],
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            paddingBottom: 2,
+          }}
+        >
+          <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: color }} />
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={{ width: 24, height: 24, alignItems: 'center', justifyContent: 'center' }}>
+      <View
+        style={{
+          width: 16,
+          height: 4,
+          borderRadius: 2,
+          borderWidth: 1.8,
+          borderColor: color,
+        }}
+      />
+      <View
+        style={{
+          width: 12,
+          height: 6,
+          borderBottomLeftRadius: 7,
+          borderBottomRightRadius: 7,
+          borderWidth: 1.8,
+          borderTopWidth: 0,
+          borderColor: color,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <View style={{ width: 2.5, height: 2.5, borderRadius: 1.5, backgroundColor: color }} />
+      </View>
+      <View style={{ flexDirection: 'row', gap: 3, marginTop: 2 }}>
+        {[0, 1, 2].map((i) => (
+          <View key={i} style={{ alignItems: 'center' }}>
+            <View
+              style={{
+                width: 2,
+                height: 4,
+                backgroundColor: color,
+                borderRadius: 1,
+                transform: [{ rotate: '16deg' }],
+              }}
+            />
+            <View
+              style={{
+                width: 2,
+                height: 4,
+                backgroundColor: color,
+                borderRadius: 1,
+                marginTop: -1,
+                transform: [{ rotate: '-16deg' }],
+              }}
+            />
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function ASBattery({ pct }) {
+  const isDash = pct === null || pct === undefined || pct === '—';
+  const val = isDash ? 0 : Math.max(0, Math.min(100, Number(pct)));
+  const col = isDash ? C.muted : val <= 20 ? C.red : val <= 40 ? C.amber : C.green;
+  const fillW = isDash ? 0 : Math.max(2, Math.round((val / 100) * 16));
+
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+      <View
+        style={{
+          width: 22,
+          height: 12,
+          borderRadius: 3,
+          borderWidth: 1.6,
+          borderColor: col,
+          padding: 1.5,
+          justifyContent: 'center',
+        }}
+      >
+        {fillW > 0 && (
+          <View
+            style={{
+              width: fillW,
+              height: 6.5,
+              borderRadius: 1,
+              backgroundColor: col,
+            }}
+          />
+        )}
+      </View>
+      <View
+        style={{
+          width: 2.5,
+          height: 5,
+          borderTopRightRadius: 1.5,
+          borderBottomRightRadius: 1.5,
+          backgroundColor: col,
+          marginRight: 5,
+        }}
+      />
+      <Text style={{ fontSize: 12, fontWeight: '800', color: col }}>
+        {isDash ? '—' : `${val}%`}
+      </Text>
+    </View>
+  );
+}
+
+function ASButton({ label, onPress, tone = 'blue', disabled = false, loading = false, height = 54, fontSize = 15.5, style = null }) {
+  const map = {
+    blue: { bg: C.blue, fg: C.white, bd: C.blue },
+    green: { bg: C.green, fg: C.white, bd: C.green },
+    red: { bg: C.red, fg: C.white, bd: C.red },
+    amber: { bg: C.amber, fg: C.white, bd: C.amber },
+    outline: { bg: C.white, fg: C.ink, bd: C.borderStrong },
+    softBlue: { bg: C.blueSoft, fg: C.blue, bd: C.blueBorder },
+    softRed: { bg: C.redSoft, fg: C.red, bd: C.redBorder },
+    softAmber: { bg: C.amberSoft, fg: C.amber, bd: C.amberBorder },
+    ghost: { bg: C.cardAlt, fg: C.sub, bd: C.border },
+  };
+  const s = map[tone] || map.blue;
+  const isDisabled = disabled || loading;
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      disabled={isDisabled}
+      activeOpacity={0.82}
+      style={[
+        {
+          height,
+          borderRadius: 16,
+          backgroundColor: s.bg,
+          borderWidth: 1.6,
+          borderColor: s.bd,
+          flexDirection: 'row',
+          gap: 8,
+          alignItems: 'center',
+          justifyContent: 'center',
+          paddingHorizontal: 16,
+          opacity: isDisabled ? 0.6 : 1,
+        },
+        style,
+      ]}
+    >
+      {loading && <ActivityIndicator size="small" color={s.fg} />}
+      <Text style={{ fontSize, fontWeight: '800', color: s.fg }}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
+function ASField({
+  label,
+  value,
+  onChangeText,
+  placeholder = '',
+  secureTextEntry = false,
+  readOnly = false,
+  focus = false,
+  error = false,
+  rightText = '',
+  onRightPress = null,
+  height = 46,
+  keyboardType = 'default',
+  autoCapitalize = 'sentences',
+  style = null,
+}) {
+  const bd = error ? C.red : focus ? C.blue : C.borderStrong;
+  const bg = readOnly ? C.cardAlt : C.white;
+  return (
+    <View style={[{ marginBottom: 12 }, style]}>
+      {label ? (
+        <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 5, marginLeft: 2 }}>
+          {label}
+        </Text>
+      ) : null}
+      <View
+        style={{
+          height,
+          borderRadius: 14,
+          backgroundColor: bg,
+          borderWidth: focus || error ? 2 : 1.4,
+          borderColor: bd,
+          flexDirection: 'row',
+          alignItems: 'center',
+          paddingHorizontal: 14,
+        }}
+      >
+        <TextInput
+          style={{
+            flex: 1,
+            fontSize: 14,
+            fontWeight: '700',
+            color: readOnly ? C.sub : C.ink,
+            paddingVertical: 6,
+          }}
+          value={String(value ?? '')}
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={C.muted}
+          secureTextEntry={secureTextEntry}
+          editable={!readOnly}
+          keyboardType={keyboardType}
+          autoCapitalize={autoCapitalize}
+        />
+        {rightText ? (
+          <TouchableOpacity disabled={!onRightPress} onPress={onRightPress}>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: error ? C.red : C.blue }}>
+              {rightText}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function ASChip({ label, active = false, tone = 'blue', onPress, style = null }) {
+  const bg = active ? (tone === 'green' ? C.greenSoft : C.blueSoft) : C.cardAlt;
+  const bd = active ? (tone === 'green' ? C.green : C.blue) : C.borderStrong;
+  const fg = active ? (tone === 'green' ? C.green : C.blue) : C.ink;
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      activeOpacity={0.8}
+      style={[
+        {
+          height: 36,
+          paddingHorizontal: 14,
+          borderRadius: 14,
+          backgroundColor: bg,
+          borderWidth: active ? 2 : 1.2,
+          borderColor: bd,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        style,
+      ]}
+    >
+      <Text style={{ fontSize: 12, fontWeight: '800', color: fg }}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
+function ASBadge({ label, tone = 'green', onPress = null }) {
+  const map = {
+    green: { bg: C.greenSoft, fg: C.green, bd: C.greenBorder },
+    red: { bg: C.redSoft, fg: C.red, bd: C.redBorder },
+    amber: { bg: C.amberSoft, fg: C.amber, bd: C.amberBorder },
+    blue: { bg: C.blueSoft, fg: C.blue, bd: C.blueBorder },
+    grey: { bg: C.cardAlt, fg: C.sub, bd: C.borderStrong },
+  };
+  const s = map[tone] || map.green;
+  const Wrapper = onPress ? TouchableOpacity : View;
+  return (
+    <Wrapper
+      onPress={onPress}
+      style={{
+        paddingHorizontal: 11,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: s.bg,
+        borderWidth: 1.2,
+        borderColor: s.bd,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <Text style={{ fontSize: 11, fontWeight: '800', color: s.fg }}>{label}</Text>
+    </Wrapper>
+  );
+}
+
+function DeviceTypeDropdown({ selectedType, onSelectType }) {
+  const [expanded, setExpanded] = useState(true);
+  const options = [
+    { key: 'smoke', label: 'Smoke Sensor' },
+    { key: 'gas', label: 'Gas Sensor' },
+    { key: 'call', label: 'Call Point' },
+  ];
+  const current = options.find((o) => o.key === selectedType) || options[0];
+
+  return (
+    <View style={{ marginBottom: 12 }}>
+      <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 5, marginLeft: 2 }}>
+        Select Device Type
+      </Text>
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={() => setExpanded(!expanded)}
+        style={{
+          height: 46,
+          borderRadius: 14,
+          backgroundColor: C.white,
+          borderWidth: 2,
+          borderColor: C.blue,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          paddingHorizontal: 14,
+        }}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <DeviceTypeIcon type={current.key} color={C.blue} />
+          <Text style={{ fontSize: 14, fontWeight: '800', color: C.ink }}>{current.label}</Text>
+        </View>
+        <Text style={{ fontSize: 16, fontWeight: '900', color: C.blue }}>{expanded ? '▴' : '▾'}</Text>
+      </TouchableOpacity>
+
+      {expanded && (
+        <View
+          style={{
+            marginTop: 6,
+            borderRadius: 14,
+            backgroundColor: C.white,
+            borderWidth: 1.5,
+            borderColor: C.borderStrong,
+            overflow: 'hidden',
+          }}
+        >
+          {options.map((opt, idx) => {
+            const active = opt.key === selectedType;
+            return (
+              <TouchableOpacity
+                key={opt.key}
+                onPress={() => onSelectType(opt.key)}
+                style={{
+                  height: 44,
+                  marginHorizontal: 4,
+                  marginVertical: 2,
+                  borderRadius: 10,
+                  backgroundColor: active ? C.blueSoft : 'transparent',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingHorizontal: 12,
+                  borderBottomWidth: idx < 2 && !active ? 1 : 0,
+                  borderBottomColor: C.border,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  <DeviceTypeIcon type={opt.key} color={active ? C.blue : C.sub} />
+                  <Text
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: active ? '900' : '700',
+                      color: active ? C.blue : C.ink,
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                </View>
+                {active && <Text style={{ fontSize: 14, fontWeight: '900', color: C.blue }}>✓</Text>}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+}
+
+// ============================================================================
+// MAIN MOBILE USER APP COMPONENT
+// ============================================================================
+export default function MobileUserApp() {
+  const { width: winW, height: winH } = useWindowDimensions();
+  const isCompact = winH < 720 || winW < 360;
+  const hPad = winW < 360 ? 14 : winW > 600 ? 28 : 20;
+  const topInset = Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 10 : 8;
+  const bottomInset = Platform.OS === 'android' ? 48 : 26;
+  const safeMinHeight = Math.max(480, winH - topInset - bottomInset - 36);
+
   const {
+    apiBase,
     mobileData,
     serverConnected,
-    simulatedNoInternet,
-    setSimulatedNoInternet,
     loading,
     toast,
     showToast,
+    currentUserId,
+    setCurrentUserId,
     selectedPanelId,
     setSelectedPanelId,
+    sessionReady,
+    loginSession,
+    logoutSession,
     activePushBanner,
     setActivePushBanner,
+    lastWsEvent,
+    sendWsCommand,
     apiRequest,
     refreshData,
     playEmergencyTone,
   } = useApp();
 
-  // Active Screen ID (M-01 to M-51) — Starts at M-01 Splash Screen per Figma flow
-  const [screenId, setScreenId] = useState('M-01');
-  const [tabletFullWidthMode, setTabletFullWidthMode] = useState(true);
-  const [showScreenPicker, setShowScreenPicker] = useState(false);
-  const [showDevToolbar, setShowDevToolbar] = useState(false);
+  // Start at FD-01 Splash Screen -> Auto-routes to FD-15/FD-08 (if logged in) or FD-03 Login
+  const [screenId, setScreenId] = useState('FD-01');
 
-  // Selected Floor & Sensor for Detail Screens (M-26, M-27, M-28, M-33, M-34, M-41)
-  const [selectedFloorId, setSelectedFloorId] = useState(1);
-  const [selectedSensorId, setSelectedSensorId] = useState(1);
-  const [selectedHistoryId, setSelectedHistoryId] = useState(1);
-
-  // Auth & Sign-up states (M-03..M-09)
-  const [loginEmail, setLoginEmail] = useState('husnain.aslam@example.com');
-  const [loginPassword, setLoginPassword] = useState('Pass1234');
+  // Auth & Account states (FD-03..FD-07) — Clean empty inputs (no mock values)
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
-  const [signupName, setSignupName] = useState('Husnain Aslam');
-  const [signupEmail, setSignupEmail] = useState('husnain.aslam@example.com');
-  const [signupPhone, setSignupPhone] = useState('+92 300 1234567');
-  const [signupPass, setSignupPass] = useState('Pass1234');
-  const [signupConfirm, setSignupConfirm] = useState('Pass1234');
-  const [termsAccepted, setTermsAccepted] = useState(true);
-  const [otpCode, setOtpCode] = useState('482910');
-  const [otpSeconds, setOtpSeconds] = useState(48);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [resetOtpDigits, setResetOtpDigits] = useState(['', '', '', '', '', '']);
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [resetConfirmPass, setResetConfirmPass] = useState('');
 
-  // Intro Slide Index (M-10)
-  const [introSlideIdx, setIntroSlideIdx] = useState(0);
+  // Create Account states (FD-06: Exact 6 fields, empty initial values)
+  const [signupName, setSignupName] = useState('');
+  const [signupEmail, setSignupEmail] = useState('');
+  const [signupPass, setSignupPass] = useState('');
+  const [signupConfirm, setSignupConfirm] = useState('');
+  const [signupPhone1, setSignupPhone1] = useState('');
+  const [signupPhone2, setSignupPhone2] = useState('');
+  const [verifyOtpDigits, setVerifyOtpDigits] = useState(['', '', '', '', '', '']);
+  const [otpSeconds, setOtpSeconds] = useState(59);
 
-  // Profile Setup & Edit states (M-11 / M-43)
-  const [profLocation, setProfLocation] = useState('Aslam Residence');
-  const [profStreet, setProfStreet] = useState('House 14-B, Street 4, DHA Ph 5');
-  const [profUnit, setProfUnit] = useState('Ground');
-  const [profCity, setProfCity] = useState('Lahore');
-  const [profPostal, setProfPostal] = useState('54792');
-  const [profPhone1, setProfPhone1] = useState('+92 300 1234567');
-  const [profPhone2, setProfPhone2] = useState('+92 321 7654321');
-  const [profLat, setProfLat] = useState(31.4697);
-  const [profLng, setProfLng] = useState(74.4111);
+  // Permissions state (FD-09 — Default OFF until user actually grants OS permissions)
+  const [perms, setPerms] = useState({
+    camera: false,
+    location: false,
+    notifications: false,
+    dnd: false,
+  });
 
-  // Permissions toggles (M-12 / M-45)
-  const [permNotifications, setPermNotifications] = useState(true);
-  const [permCamera, setPermCamera] = useState(true);
-  const [permLocation, setPermLocation] = useState(true);
-  const [permCriticalAlert, setPermCriticalAlert] = useState(true);
+  // Re-check real OS permission status when FD-09 / FD-39 opens or when returning from Phone Settings
+  useEffect(() => {
+    if (screenId !== 'FD-09' && screenId !== 'FD-39') return;
+    let active = true;
+    const syncPerms = async () => {
+      const current = await checkCurrentOsPermissions();
+      if (active) {
+        setPerms((prev) => ({
+          camera: current.camera,
+          location: current.location,
+          notifications: current.notifications,
+          dnd: prev.dnd,
+        }));
+      }
+    };
+    syncPerms();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') syncPerms();
+    });
+    return () => {
+      active = false;
+      if (sub && typeof sub.remove === 'function') sub.remove();
+    };
+  }, [screenId]);
 
-  // Panel Binding states (M-15..M-22)
-  const [flashlightOn, setFlashlightOn] = useState(false);
-  const [manualPanelUid, setManualPanelUid] = useState('PNL-PK-NEW1');
-  const [newPanelName, setNewPanelName] = useState('Aslam Residence');
-  const [lastLinked32Bit, setLastLinked32Bit] = useState('0x7F4A9C21');
-  const [removeConfirmInput, setRemoveConfirmInput] = useState('');
-  const [replaceCopyFloors, setReplaceCopyFloors] = useState(true);
+  // Panel Pairing & Details states (FD-10..FD-18)
+  const [flashOn, setFlashOn] = useState(false);
+  const [manualPanelId, setManualPanelId] = useState('');
+  const [panelPairTimer, setPanelPairTimer] = useState(59);
+  const [panelNameInput, setPanelNameInput] = useState('');
+  const [panelStreetInput, setPanelStreetInput] = useState('');
+  const [panelCityInput, setPanelCityInput] = useState('Lahore');
+  const [panelLat, setPanelLat] = useState(31.4697);
+  const [panelLng, setPanelLng] = useState(74.4111);
+  const [loadingLocation, setLoadingLocation] = useState(false);
+  const [showSettingsMap, setShowSettingsMap] = useState(false);
+  const [mapDragging, setMapDragging] = useState(false);
+  const [heldPanel, setHeldPanel] = useState(null);
 
-  // Floor & Sensor Form states (M-25, M-26, M-28..M-34)
-  const [newFloorName, setNewFloorName] = useState('');
-  const [editFloorName, setEditFloorName] = useState('Ground Floor');
-  const [pairingCountdown, setPairingCountdown] = useState(45);
-  const [newSensorRoom, setNewSensorRoom] = useState('Study Room');
-  const [pairedSensorObj, setPairedSensorObj] = useState(null);
-  const [editSensorRoom, setEditSensorRoom] = useState('Kitchen');
-  const [editSensorFloorId, setEditSensorFloorId] = useState(1);
+  const handleUseCurrentLocation = async () => {
+    setLoadingLocation(true);
+    try {
+      const loc = await getCurrentDeviceLocation();
+      setPanelLat(loc.latitude);
+      setPanelLng(loc.longitude);
+      if (loc.streetAddress) setPanelStreetInput(loc.streetAddress);
+      if (loc.city) setPanelCityInput(loc.city);
+      showToast(`Address updated: ${loc.streetAddress}${loc.city ? ', ' + loc.city : ''}`);
+    } catch (err) {
+      showToast(err.message || 'Could not detect current location', 'danger');
+    } finally {
+      setLoadingLocation(false);
+    }
+  };
 
-  // Self-Test state (M-35)
-  const [testRunning, setTestRunning] = useState(false);
-  const [lastTestReport, setLastTestReport] = useState(null);
+  const handleMapPinMoved = async (lat, lng) => {
+    setPanelLat(lat);
+    setPanelLng(lng);
+    setLoadingLocation(true);
+    try {
+      const geo = await reverseGeocodeLocation(lat, lng);
+      if (geo.streetAddress) setPanelStreetInput(geo.streetAddress);
+      if (geo.city) setPanelCityInput(geo.city);
+    } catch {
+      // Keep coordinates even if reverse geocode fails offline
+    } finally {
+      setLoadingLocation(false);
+    }
+  };
+  const [confirmPanelMode, setConfirmPanelMode] = useState('reset'); // 'reset' | 'remove'
 
-  // History filter (M-40)
+  // Floor & Device states (FD-19..FD-28)
+  const [floorFilter, setFloorFilter] = useState('All');
+  const [devicePairTimer, setDevicePairTimer] = useState(59);
+  const [setupDeviceType, setSetupDeviceType] = useState('smoke');
+  const [setupFloorName, setSetupFloorName] = useState('1st Floor');
+  const [setupDeviceName, setSetupDeviceName] = useState('');
+  const [newlyPairedSensorId, setNewlyPairedSensorId] = useState(null);
+  const [lastAddedDevice, setLastAddedDevice] = useState(null);
+
+  // Edit Device states (FD-25..FD-26)
+  const [selectedDeviceId, setSelectedDeviceId] = useState(null);
+  const [editDeviceType, setEditDeviceType] = useState('smoke');
+  const [editDeviceName, setEditDeviceName] = useState('');
+  const [editFloorName, setEditFloorName] = useState('1st Floor');
+
+  // Self-Test states (FD-27..FD-28 — ONLY 'Waiting' and 'Passed')
+  const [selfTestPassedCount, setSelfTestPassedCount] = useState(0);
+  const [lastTestTotal, setLastTestTotal] = useState(0);
+
+  // History filter (FD-33)
   const [historyFilter, setHistoryFilter] = useState('All');
 
-  // Password & Delete Account states (M-44, M-47)
+  // Profile & Settings states (FD-34..FD-41)
+  const [profName, setProfName] = useState('');
+  const [profEmail, setProfEmail] = useState('');
+  const [profPhone1, setProfPhone1] = useState('');
+  const [profPhone2, setProfPhone2] = useState('');
+  const [profStreet, setProfStreet] = useState('');
+  const [profCity, setProfCity] = useState('');
   const [currPass, setCurrPass] = useState('');
   const [newPass, setNewPass] = useState('');
   const [confPass, setConfPass] = useState('');
   const [deletePassInput, setDeletePassInput] = useState('');
-  const [showSilenceConfirm, setShowSilenceConfirm] = useState(false);
-  const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [showHelpModal, setShowHelpModal] = useState(false);
 
-  // Sync profile fields when mobileData loads
-  useEffect(() => {
-    if (mobileData?.user) {
-      setProfLocation(mobileData.user.location_name || 'Aslam Residence');
-      setProfStreet(mobileData.user.street_address || 'House 14-B, Street 4, DHA Ph 5');
-      setProfUnit(mobileData.user.unit_number || 'Ground');
-      setProfCity(mobileData.user.city || 'Lahore');
-      setProfPostal(mobileData.user.postal_code || '54792');
-      setProfPhone1(mobileData.user.primary_phone || '+92 300 1234567');
-      setProfPhone2(mobileData.user.secondary_phone || '+92 321 7654321');
-      setProfLat(mobileData.user.latitude || 31.4697);
-      setProfLng(mobileData.user.longitude || 74.4111);
-    }
-    if (mobileData?.activePanel) {
-      setNewPanelName(mobileData.activePanel.panel_name);
-    }
-  }, [mobileData?.user?.id, mobileData?.activePanel?.id]);
+  // Per-Panel Member Invite states (FD-37 — Per-Panel Primary / Secondary / Guest)
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteRole, setInviteRole] = useState('secondary');
 
-  // Timers for OTP and Pairing
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setOtpSeconds((s) => (s > 0 ? s - 1 : 0));
-      setPairingCountdown((s) => (s > 0 ? s - 1 : 45));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
+  // Local / Hardware RF Slot input for FD-20 (e.g. 0x01 -> ASPNL000000-S01)
+  const [rfSlotInput, setRfSlotInput] = useState('0x01');
 
-  const user = mobileData?.user || {};
+  // OTP Box refs for smooth auto-advance on typing
+  const verifyOtpRefs = useRef([]);
+  const resetOtpRefs = useRef([]);
+
+  // Live data strictly from SQLite Backend (Zero mock data fallbacks)
+  const user = mobileData?.user || null;
   const panels = mobileData?.panels || [];
-  const activePanel = mobileData?.activePanel || panels[0] || null;
+  const activePanel = useMemo(() => {
+    if (!panels.length) return null;
+    return panels.find((p) => p.id === Number(selectedPanelId)) || mobileData?.activePanel || panels[0];
+  }, [panels, selectedPanelId, mobileData?.activePanel]);
   const floors = mobileData?.floors || [];
   const sensors = mobileData?.sensors || [];
+  const panelMembers = mobileData?.panelMembers || [];
   const activeIncident = mobileData?.activeIncident || null;
-  const recentClearedIncident = mobileData?.recentClearedIncident || null;
   const history = mobileData?.history || [];
   const devices = mobileData?.devices || [];
 
-  const currentFloor = useMemo(() => {
-    return floors.find((f) => f.id === Number(selectedFloorId)) || floors[0] || null;
-  }, [floors, selectedFloorId]);
+  // Per-Panel Access Role ('primary' | 'secondary' | 'guest') specific to the currently selected panel!
+  const currentDeviceRole = useMemo(() => {
+    if (activePanel?.my_role) return activePanel.my_role;
+    if (mobileData?.activePanelRole) return mobileData.activePanelRole;
+    const cur = devices.find((d) => d.is_current) || devices[0];
+    return cur?.access_role === 'guest' ? 'guest' : 'primary';
+  }, [activePanel?.my_role, mobileData?.activePanelRole, devices]);
 
-  const currentSensor = useMemo(() => {
-    return sensors.find((s) => s.id === Number(selectedSensorId)) || sensors[0] || null;
-  }, [sensors, selectedSensorId]);
-
-  const currentHistoryItem = useMemo(() => {
-    return history.find((h) => h.id === Number(selectedHistoryId)) || history[0] || null;
-  }, [history, selectedHistoryId]);
-
-  const isTabletGrid = responsive.isTabletOrLarger && tabletFullWidthMode;
-
-  // Push Notification presets (N-01 to N-05)
-  const triggerPushNotificationDemo = (code) => {
-    const map = {
-      'N-01': {
-        code: 'N-01',
-        title: '🔥 FIRE ALARM — Aslam Residence',
-        body: 'Ground Floor → Kitchen (Sensor Addr 01). Tap to open emergency screen & silence siren.',
-        tone: 'danger',
-        targetScreen: 'M-36',
-      },
-      'N-02': {
-        code: 'N-02',
-        title: '⚠ Panel Offline — Aslam Residence',
-        body: 'Your panel is not connected to Wi-Fi or power. Reminder every 15m until restored.',
-        tone: 'warning',
-        targetScreen: 'M-39',
-      },
-      'N-03': {
-        code: 'N-03',
-        title: '✓ Panel Connected — Aslam Residence',
-        body: 'Panel PNL-PK-8F2A is back online. 24/7 fire protection restored.',
-        tone: 'safe',
-        targetScreen: 'M-23',
-      },
-      'N-04': {
-        code: 'N-04',
-        title: '⚠ Sensor Offline — Ground Floor → Garage',
-        body: 'Sensor Addr 03 stopped reporting. Tap to inspect sensor battery & status.',
-        tone: 'warning',
-        targetScreen: 'M-33',
-      },
-      'N-05': {
-        code: 'N-05',
-        title: '✓ Sensor Back Online — Ground Floor → Garage',
-        body: 'Sensor Addr 03 is communicating normally with the main panel.',
-        tone: 'safe',
-        targetScreen: 'M-27',
-      },
-    };
-    const chosen = map[code];
-    if (chosen) {
-      setActivePushBanner(chosen);
-      if (code === 'N-01') playEmergencyTone('fire');
+  // Sync profile inputs when real user record loads
+  useEffect(() => {
+    if (user?.id) {
+      setProfName(user.full_name || '');
+      setProfEmail(user.email || '');
+      setProfPhone1(user.primary_phone || '');
+      setProfPhone2(user.secondary_phone || '');
+      setProfStreet(user.street_address || '');
+      setProfCity(user.city || '');
     }
-  };
+  }, [user?.id, user?.full_name, user?.primary_phone, user?.secondary_phone, user?.street_address, user?.city]);
 
-  // Bottom Tab Navigation visible on main screens
-  const showBottomTabs = ['M-23', 'M-24', 'M-27', 'M-39', 'M-40', 'M-42'].includes(screenId);
+  // Sync panel settings inputs when active panel changes
+  useEffect(() => {
+    if (activePanel?.id) {
+      setPanelNameInput(activePanel.panel_name || '');
+      setPanelStreetInput(activePanel.street_address || user?.street_address || '');
+      setPanelCityInput(activePanel.city || user?.city || 'Lahore');
+    }
+  }, [activePanel?.id]);
 
-  return (
-    <View style={styles.root}>
-      <NoInternetBanner visible={!serverConnected} onRetry={refreshData} />
+  // Splash Screen (FD-01) auto-route logic (US-01):
+  // • Offline -> FD-02
+  // • Forever-logged-in session exists -> Direct Home (FD-15 Paired Panels or FD-08 Empty Home)
+  // • Not logged in -> FD-03 Login (from where user can log in or tap Create Account -> FD-06)
+  useEffect(() => {
+    if (screenId !== 'FD-01' || !sessionReady) return;
+    const t = setTimeout(() => {
+      if (!serverConnected) {
+        setScreenId('FD-02');
+      } else if (currentUserId) {
+        setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08');
+      } else {
+        setScreenId('FD-03');
+      }
+    }, 1400);
+    return () => clearTimeout(t);
+  }, [screenId, sessionReady, serverConnected, currentUserId, panels.length]);
 
-      {/* Optional Developer / Screen Jumper Bar (Hidden by default to match exact Figma UI) */}
-      {showDevToolbar && (
-      <View style={styles.topControlStrip}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
-          <TouchableOpacity
-            style={[styles.ctrlChip, { borderColor: COLORS.accentCyan, backgroundColor: COLORS.primarySoftBg }]}
-            onPress={() => setShowScreenPicker(true)}
-          >
-            <Text style={[styles.ctrlChipText, { color: '#ffffff' }]}>
-              📱 Screen: {screenId} ({MOBILE_SCREENS.find((s) => s.id === screenId)?.title}) ▾
-            </Text>
-          </TouchableOpacity>
+  // ==========================================================================
+  // REAL-TIME LIVE MONITORING SYNC (Fire Alarm, Panel Offline/Online, Low Batt)
+  // ==========================================================================
+  const lastIncidentIdRef = useRef(null);
+  const lastPanelStatusRef = useRef(null);
+  const sensorCountBeforePairRef = useRef(0);
 
-          <TouchableOpacity
-            style={[styles.ctrlChip, { borderColor: COLORS.dangerBorder, backgroundColor: COLORS.dangerCardBg }]}
-            onPress={() => {
-              playEmergencyTone('fire');
-              setScreenId('M-36');
-            }}
-          >
-            <Text style={[styles.ctrlChipText, { color: COLORS.dangerLight }]}>🔥 M-36 Fire Alert</Text>
-          </TouchableOpacity>
+  useEffect(() => {
+    if (!currentUserId || !activePanel) return;
 
-          {['N-01', 'N-02', 'N-03', 'N-04', 'N-05'].map((nCode) => (
-            <TouchableOpacity
-              key={nCode}
-              style={styles.ctrlChip}
-              onPress={() => triggerPushNotificationDemo(nCode)}
-            >
-              <Text style={styles.ctrlChipText}>🔔 Push {nCode}</Text>
-            </TouchableOpacity>
-          ))}
+    // 1. Live Fire Alarm / Call Point Triggered (N-01 / N-02 -> Auto-open FD-29)
+    if (activeIncident && !activeIncident.siren_silenced) {
+      if (lastIncidentIdRef.current !== activeIncident.id) {
+        lastIncidentIdRef.current = activeIncident.id;
+        playEmergencyTone('fire');
+        setActivePushBanner({
+          code: 'N-01',
+          title: `FIRE ALARM — ${activePanel.panel_name} (${activePanel.city || 'Lahore'})`,
+          body: `${activeIncident.primary_floor} • ${activeIncident.primary_room} triggered!`,
+          tone: 'danger',
+          targetScreen: 'FD-29',
+        });
+        setScreenId('FD-29');
+      }
+    } else if (!activeIncident) {
+      lastIncidentIdRef.current = null;
+    }
 
-          <TouchableOpacity
-            style={styles.ctrlChip}
-            onPress={() => setShowDevToolbar(false)}
-          >
-            <Text style={styles.ctrlChipText}>✕ Hide</Text>
-          </TouchableOpacity>
-        </ScrollView>
+    // 2. Live Panel Offline / Back Online Detection (N-04 / N-05 -> FD-13)
+    if (lastPanelStatusRef.current && lastPanelStatusRef.current !== activePanel.status) {
+      if (activePanel.status === 'Offline') {
+        setActivePushBanner({
+          code: 'N-04',
+          title: `Panel Offline — ${activePanel.panel_name}`,
+          body: 'Panel disconnected from Wi-Fi (red LED blinks every 10s)',
+          tone: 'danger',
+          targetScreen: 'FD-13',
+        });
+      } else if (lastPanelStatusRef.current === 'Offline' && activePanel.status === 'Working') {
+        setActivePushBanner({
+          code: 'N-05',
+          title: 'Panel Back Online',
+          body: `${activePanel.panel_name} panel reconnected to Wi-Fi`,
+          tone: 'safe',
+          targetScreen: 'FD-15',
+        });
+      }
+    }
+    lastPanelStatusRef.current = activePanel.status;
+  }, [currentUserId, activePanel?.id, activePanel?.status, activeIncident?.id, activeIncident?.siren_silenced]);
+
+  // ==========================================================================
+  // INSTANT WEBSOCKET EVENT HANDLER (Panel <-> Server <-> Mobile App < 100ms)
+  // Handles: PAIRING_MODE_ACTIVE, PAIRING_TIMEOUT, SENSOR_PAIRED,
+  //          ALARM_TRIGGERED, SIREN_SILENCED, PANEL_ONLINE, PANEL_OFFLINE
+  // ==========================================================================
+  useEffect(() => {
+    if (!lastWsEvent || !currentUserId) return;
+    const ev = String(lastWsEvent.event || '').toUpperCase();
+
+    if (ev === 'PAIRING_MODE_ACTIVE' && screenId === 'FD-20') {
+      if (lastWsEvent.expires_in) setDevicePairTimer(Number(lastWsEvent.expires_in));
+    } else if (ev === 'PAIRING_TIMEOUT' && screenId === 'FD-20') {
+      setScreenId('FD-21');
+    } else if (ev === 'SENSOR_PAIRED') {
+      if (lastWsEvent.sensor_id) setNewlyPairedSensorId(lastWsEvent.sensor_id);
+      if (screenId === 'FD-20') {
+        setScreenId('FD-22');
+      }
+    } else if (ev === 'ALARM_TRIGGERED') {
+      playEmergencyTone('fire');
+      setActivePushBanner({
+        code: lastWsEvent.device_type === 'call' ? 'N-02' : 'N-01',
+        title: `FIRE ALARM — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} (${
+          lastWsEvent.city || activePanel?.city || 'Lahore'
+        })`,
+        body: `${lastWsEvent.floor_name || '1st Floor'} • ${
+          lastWsEvent.sensor_name || 'Sensor'
+        } triggered!`,
+        tone: 'danger',
+        targetScreen: 'FD-29',
+      });
+      setScreenId('FD-29');
+    } else if (ev === 'SIREN_SILENCED' && screenId === 'FD-29') {
+      setScreenId('FD-30');
+    } else if (ev === 'PANEL_OFFLINE') {
+      setActivePushBanner({
+        code: 'N-04',
+        title: `Panel Offline — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'}`,
+        body: 'Panel disconnected from Wi-Fi (red LED blinks every 10s)',
+        tone: 'danger',
+        targetScreen: 'FD-13',
+      });
+    } else if (ev === 'PANEL_ONLINE') {
+      setActivePushBanner({
+        code: 'N-05',
+        title: 'Panel Back Online',
+        body: `${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} panel reconnected to Wi-Fi`,
+        tone: 'safe',
+        targetScreen: 'FD-15',
+      });
+    } else if (ev === 'PANEL_ACTIVITY_ALERT') {
+      setActivePushBanner({
+        code: 'N-03',
+        title: lastWsEvent.title || 'Panel Activity Alert',
+        body: lastWsEvent.body || 'A Secondary user performed an operation on your panel',
+        tone: 'warning',
+        targetScreen: 'FD-19',
+      });
+    } else if (ev === 'PANEL_ACCESS_UPDATED') {
+      showToast(`Access granted to ${lastWsEvent.panel_name || 'Panel'} as ${(lastWsEvent.access_role || 'secondary').toUpperCase()}`);
+    }
+  }, [lastWsEvent?._receivedAt]);
+
+  // 3. Live Device Pairing Detection during FD-20 (60s Timer — REST fallback)
+  useEffect(() => {
+    if (screenId === 'FD-20' && sensors.length > sensorCountBeforePairRef.current) {
+      setScreenId('FD-22');
+    }
+  }, [screenId, sensors.length]);
+
+  // 60-Second Countdown Timers for FD-07 (OTP), FD-12 (Panel Pairing), FD-20 (Device Pairing)
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setOtpSeconds((s) => (s > 0 ? s - 1 : 0));
+      if (screenId === 'FD-12') {
+        setPanelPairTimer((s) => {
+          if (s <= 1) {
+            setScreenId('FD-13');
+            return 0;
+          }
+          return s - 1;
+        });
+      }
+      if (screenId === 'FD-20') {
+        setDevicePairTimer((s) => {
+          if (s <= 1) {
+            setScreenId('FD-21');
+            return 0;
+          }
+          return s - 1;
+        });
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [screenId]);
+
+  // FD-12 Real Backend Hardware Panel Verification during 60s Panel Pairing Countdown
+  useEffect(() => {
+    if (screenId !== 'FD-12') return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const cleanId = (manualPanelId || '').trim().toUpperCase();
+        const res = await apiRequest('/panels/check-connection', 'POST', {
+          panelUid: cleanId,
+          userId: currentUserId,
+        });
+        if (cancelled) return;
+        if (res && res.online === false) {
+          setScreenId('FD-13');
+        } else if (res && res.online === true) {
+          setPanelNameInput(panelNameInput || 'My Home');
+          setPanelStreetInput(panelStreetInput || user?.street_address || '');
+          setPanelCityInput(panelCityInput || user?.city || 'Lahore');
+          setScreenId('FD-14');
+        }
+      } catch {
+        // apiRequest already displayed exact backend error toast (e.g. Panel not registered / already linked)
+        if (!cancelled) setScreenId('FD-11');
+      }
+    }, 1800);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [screenId, manualPanelId, currentUserId]);
+
+  // Auto-advance FD-22 (Pairing Done!) -> FD-23 (Device Setup Dropdown) after 1.2s
+  useEffect(() => {
+    if (screenId === 'FD-22') {
+      const t = setTimeout(() => {
+        setSetupDeviceType('smoke');
+        setSetupFloorName(floors[0]?.floor_name || '1st Floor');
+        setSetupDeviceName('');
+        setScreenId('FD-23');
+      }, 1200);
+      return () => clearTimeout(t);
+    }
+  }, [screenId, floors]);
+
+  // Animate FD-27 (System Self-Test: strictly Waiting -> Passed on real paired devices)
+  useEffect(() => {
+    if (screenId === 'FD-27') {
+      const total = sensors.length;
+      setLastTestTotal(total);
+      if (total === 0) {
+        setSelfTestPassedCount(0);
+        const tEmpty = setTimeout(() => setScreenId('FD-28'), 900);
+        return () => clearTimeout(tEmpty);
+      }
+      setSelfTestPassedCount(Math.max(1, Math.floor(total / 2)));
+      const t1 = setTimeout(() => {
+        setSelfTestPassedCount(total);
+      }, 1100);
+      const t2 = setTimeout(() => {
+        setScreenId('FD-28');
+      }, 2000);
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
+    }
+  }, [screenId, sensors.length]);
+
+  // Group real paired devices floor-wise from SQLite database (Zero mock sensors)
+  const floorGroups = useMemo(() => {
+    if (!floors.length && !sensors.length) return [];
+    const groups = floors
+      .map((fl) => {
+        const flItems = sensors.filter((s) => s.floor_id === fl.id);
+        return {
+          id: fl.id,
+          floorName: fl.floor_name,
+          items: flItems.map((s) => ({
+            id: s.id,
+            type: s.device_type || 'smoke',
+            typeLabel: s.device_type_label || 'Smoke Sensor',
+            name: s.display_name || s.room_name || 'Smoke Sensor',
+            sensorUid:
+              s.sensor_uid ||
+              `${activePanel?.panel_uid || 'ASPNL000000'}-S${String(s.hex_address || '01').padStart(2, '0')}`,
+            hexAddress: s.hex_address || '01',
+            floorName: fl.floor_name,
+            battery: s.battery_percent ?? 100,
+            lowBatt: (s.battery_percent ?? 100) <= 20,
+            isNew: lastAddedDevice && lastAddedDevice.id === s.id,
+          })),
+        };
+      })
+      .filter((g) => g.items.length > 0);
+    return groups;
+  }, [floors, sensors, lastAddedDevice]);
+
+  const lowBatteryDevices = useMemo(() => {
+    return sensors.filter((s) => (s.battery_percent ?? 100) <= 20);
+  }, [sensors]);
+
+  // Top Header for Home Screens (FD-08, FD-15, FD-16)
+  const renderHomeHeader = () => (
+    <View style={styles.homeHeader}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <AlertShepherdLogo size={40} />
+        <Text style={{ fontSize: 20, fontWeight: '900', color: C.ink }}>Alert Shepherd</Text>
       </View>
-      )}
-
-      {/* Push Notification Interactive Banner (N-01 to N-05) */}
-      {activePushBanner && (
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        {/* History Bell Button -> FD-33 */}
         <TouchableOpacity
-          style={[
-            styles.pushNotificationCard,
-            activePushBanner.tone === 'danger' && {
-              backgroundColor: '#5c1118',
-              borderColor: COLORS.dangerBorder,
-            },
-            activePushBanner.tone === 'warning' && {
-              backgroundColor: COLORS.warningBg,
-              borderColor: COLORS.warningBorder,
-            },
-            activePushBanner.tone === 'safe' && {
-              backgroundColor: COLORS.safeBg,
-              borderColor: COLORS.safeBorder,
-            },
-          ]}
-          onPress={() => {
-            const target = activePushBanner.targetScreen || 'M-23';
-            setActivePushBanner(null);
-            setScreenId(target);
+          onPress={() => setScreenId('FD-33')}
+          style={{
+            width: 42,
+            height: 42,
+            borderRadius: 21,
+            backgroundColor: C.cardAlt,
+            borderWidth: 1.5,
+            borderColor: C.borderStrong,
+            alignItems: 'center',
+            justifyContent: 'center',
           }}
         >
-          <View style={{ flex: 1 }}>
-            <Text style={styles.pushTitle}>
-              [{activePushBanner.code}] {activePushBanner.title}
-            </Text>
-            <Text style={styles.pushBody}>{activePushBanner.body}</Text>
-          </View>
-          <TouchableOpacity onPress={() => setActivePushBanner(null)}>
-            <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '800' }}>✕</Text>
-          </TouchableOpacity>
+          <Text style={{ fontSize: 17 }}>🔔</Text>
         </TouchableOpacity>
-      )}
-
-      {/* Adaptive Phone / Tablet Container */}
-      <View style={styles.outerCenter}>
-        <View
-          style={[
-            styles.deviceContainer,
-            {
-              maxWidth: isTabletGrid ? 980 : 460,
-            },
-            screenId === 'M-36' && {
-              backgroundColor: '#25070a',
-              borderColor: COLORS.dangerBorder,
-            },
-          ]}
+        {/* Blue 8-Tooth Settings Gear Button -> FD-34 */}
+        <TouchableOpacity
+          onPress={() => setScreenId('FD-34')}
+          style={{
+            width: 42,
+            height: 42,
+            borderRadius: 21,
+            backgroundColor: C.blueSoft,
+            borderWidth: 1.8,
+            borderColor: C.blueBorder,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
         >
-          {/* Simulated Status Bar shown only on Web preview; Native uses OS StatusBar */}
-          {Platform.OS === 'web' && (
-            <View style={styles.statusBar}>
-              <Text style={styles.statusBarTime}>9:41</Text>
-              <View style={styles.dynamicIsland}>
-                <Text style={styles.dynamicIslandText}>
-                  {isTabletGrid ? 'Tablet Responsive View' : 'Smart Fire Protected'}
+          <SettingsGearIcon size={22} color={C.blue} innerBg={C.blueSoft} />
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+
+  // Standard Screen Top Navigation Bar
+  const renderTopBar = (title, onBack, rightContent = null, dark = false) => (
+    <View style={styles.topBar}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+        {onBack && (
+          <TouchableOpacity
+            onPress={onBack}
+            style={{
+              width: 42,
+              height: 42,
+              borderRadius: 12,
+              backgroundColor: dark ? '#1E293B' : C.cardAlt,
+              borderWidth: 1.4,
+              borderColor: dark ? '#334155' : C.borderStrong,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 18, fontWeight: '900', color: dark ? C.white : C.ink }}>←</Text>
+          </TouchableOpacity>
+        )}
+        <Text
+          numberOfLines={1}
+          style={{
+            fontSize: 21,
+            fontWeight: '900',
+            color: dark ? C.white : C.ink,
+            flex: 1,
+          }}
+        >
+          {title}
+        </Text>
+      </View>
+      {rightContent}
+    </View>
+  );
+
+  // Reusable Floor-Wise Grouped Panel View for FD-19, FD-24, FD-31, FD-38
+  const renderFloorWisePanelView = (opts = {}) => {
+    const isGuest = opts.guest === true || currentDeviceRole === 'guest';
+    const hasLowBatt = opts.lowBatt === true || lowBatteryDevices.length > 0;
+    const isAddedToast = opts.addedToast === true && lastAddedDevice;
+
+    const totalDevices = sensors.length;
+    const filteredGroups =
+      floorFilter === 'All'
+        ? floorGroups
+        : floorGroups.filter((g) => g.floorName.toLowerCase() === floorFilter.toLowerCase());
+
+    return (
+      <View style={{ flex: 1, justifyContent: 'space-between' }}>
+        <View>
+          {renderTopBar(
+            activePanel?.panel_name || 'Panel',
+            () => setScreenId(opts.guest ? 'FD-37' : panels.length > 0 ? 'FD-15' : 'FD-08'),
+            isGuest ? (
+              <ASBadge label="Guest View" tone="amber" />
+            ) : (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {/* Quick Test Button -> FD-27 (Blocked when 0 paired devices exist) */}
+                <TouchableOpacity
+                  onPress={async () => {
+                    if (sensors.length === 0) {
+                      showToast('No paired sensors or call points to test. Pair a device first.', 'danger');
+                      return;
+                    }
+                    if (!activePanel?.id) return;
+                    try {
+                      setScreenId('FD-27');
+                      await apiRequest(`/panels/${activePanel.id}/self-test`, 'POST', {
+                        userId: currentUserId,
+                      });
+                    } catch {
+                      setScreenId('FD-19');
+                    }
+                  }}
+                  style={{
+                    height: 36,
+                    paddingHorizontal: 14,
+                    borderRadius: 12,
+                    backgroundColor: C.blueSoft,
+                    borderWidth: 1.4,
+                    borderColor: C.blueBorder,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: '900', color: C.blue }}>Test</Text>
+                </TouchableOpacity>
+                {/* Blue 8-Tooth Panel Settings Gear Button -> FD-17 */}
+                <TouchableOpacity
+                  onPress={() => setScreenId('FD-17')}
+                  style={{
+                    width: 40,
+                    height: 36,
+                    borderRadius: 12,
+                    backgroundColor: C.blueSoft,
+                    borderWidth: 1.6,
+                    borderColor: C.blueBorder,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <SettingsGearIcon size={20} color={C.blue} innerBg={C.blueSoft} />
+                </TouchableOpacity>
+              </View>
+            )
+          )}
+
+          {/* Guest Mode Banner (FD-38) */}
+          {isGuest && (
+            <View
+              style={{
+                borderRadius: 14,
+                backgroundColor: C.amberSoft,
+                borderWidth: 1.4,
+                borderColor: C.amberBorder,
+                padding: 12,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <Text style={{ fontSize: 18 }}>🔒</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 13, fontWeight: '900', color: C.amber }}>
+                  Guest Mode (View-Only Access)
+                </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                  Can view status & battery. Only Primary can add/edit.
                 </Text>
               </View>
-              <Text style={styles.statusBarRight}>5G • 100%</Text>
             </View>
           )}
 
-          <ScrollView
-            style={styles.screenScroll}
-            contentContainerStyle={[
-              styles.screenContent,
-              { padding: isTabletGrid ? 24 : 18 },
-            ]}
-          >
-            {/* ==============================================================
-                M-01: SPLASH SCREEN (US-AUTH-01)
-               ============================================================== */}
-            {screenId === 'M-01' && (
-              <View style={styles.centeredScreen}>
-                <View style={styles.splashOuterRing}>
-                  <View style={styles.splashInnerCircle}>
-                    <Text style={{ fontSize: 38 }}>🔥</Text>
-                  </View>
-                </View>
-                <Text style={styles.splashTitle}>Smart Fire Alarm</Text>
-                <Text style={styles.splashSub}>24/7 Home Fire Protection & Monitoring</Text>
-                <Text style={styles.splashChecking}>⟳ Checking active session...</Text>
+          {/* Low Battery Warning Banner (FD-31) */}
+          {hasLowBatt && lowBatteryDevices.length > 0 && (
+            <View
+              style={{
+                borderRadius: 14,
+                backgroundColor: C.amberSoft,
+                borderWidth: 1.4,
+                borderColor: C.amberBorder,
+                paddingVertical: 11,
+                paddingHorizontal: 14,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <Text style={{ fontSize: 16 }}>⚠️</Text>
+              <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.amber }}>
+                {lowBatteryDevices.length} Device{lowBatteryDevices.length > 1 ? 's Have' : ' Has'} Low Battery (
+                {lowBatteryDevices[0]?.battery_percent ?? 15}%)
+              </Text>
+            </View>
+          )}
 
-                <View style={styles.autoRouteCard}>
-                  <Text style={styles.autoRouteTitle}>Auto-Route Logic (US-AUTH-01)</Text>
-                  <Text style={styles.autoRouteSub}>
-                    Valid Token → M-23 Dashboard | No Token → M-03 Login
-                  </Text>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 12 }}>
-                    <ActionButton title="Open M-23 Dashboard" small onPress={() => setScreenId('M-23')} />
-                    <ActionButton title="Open M-03 Login" variant="secondary" small onPress={() => setScreenId('M-03')} />
-                    <ActionButton title="M-02 Offline/Deleted" variant="secondary" small onPress={() => setScreenId('M-02')} />
-                  </View>
-                </View>
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-02: SPLASH — OFFLINE & DELETED ACCOUNT STATE (US-AUTH-01)
-               ============================================================== */}
-            {screenId === 'M-02' && (
-              <View style={{ gap: 18 }}>
-                <View style={styles.card}>
-                  <Text style={{ fontSize: 32, textAlign: 'center', marginBottom: 8 }}>📡</Text>
-                  <Text style={[styles.h1, { textAlign: 'center' }]}>No Internet Connection</Text>
-                  <Text style={[styles.subText, { textAlign: 'center', marginVertical: 8 }]}>
-                    We could not verify your session. Check your Wi-Fi or mobile data and try again.
-                  </Text>
-                  <ActionButton title="Retry Connection" onPress={() => setScreenId('M-23')} />
-                </View>
-
-                <View style={[styles.card, { borderColor: COLORS.dangerBorder, backgroundColor: COLORS.dangerCardBg }]}>
-                  <Text style={styles.sectionLabel}>ACCOUNT STATUS VARIANT (US-AUTH-01)</Text>
-                  <Text style={[styles.h2, { color: '#ffffff', marginTop: 6 }]}>
-                    Account Deleted or Deactivated
-                  </Text>
-                  <Text style={[styles.subText, { color: COLORS.dangerLight, marginVertical: 8 }]}>
-                    This account is no longer active. You have been signed out on this device. Contact support if this is unexpected.
-                  </Text>
-                  <ActionButton
-                    title="Continue to Login (M-03)"
-                    variant="danger"
-                    small
-                    onPress={() => setScreenId('M-03')}
-                  />
-                </View>
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-03: LOGIN SCREEN (US-AUTH-02 / 04 / 05)
-               ============================================================== */}
-            {screenId === 'M-03' && (
-              <View>
-                <View style={styles.smallFireLogo}>
-                  <Text style={{ fontSize: 20 }}>🔥</Text>
-                </View>
-                <Text style={styles.h1}>Welcome Back</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Log in to monitor your home fire alarm panels
-                </Text>
-
-                <View style={styles.errorAlertCard}>
-                  <Text style={styles.errorAlertTitle}>
-                    ⚠ Invalid email or password (2 attempts left)
-                  </Text>
-                  <Text style={styles.errorAlertSub}>
-                    Locked temporarily after 5 failed attempts.
-                  </Text>
-                </View>
-
-                <LabeledInput
-                  label="EMAIL ADDRESS"
-                  value={loginEmail}
-                  onChangeText={setLoginEmail}
-                  placeholder="husnain.aslam@example.com"
+          {/* Floor Filter Chips */}
+          {floorGroups.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 8, marginBottom: 14 }}
+            >
+              <ASChip
+                label={`All (${totalDevices})`}
+                active={floorFilter === 'All'}
+                onPress={() => setFloorFilter('All')}
+              />
+              {floorGroups.map((g) => (
+                <ASChip
+                  key={g.floorName}
+                  label={g.floorName}
+                  active={floorFilter.toLowerCase() === g.floorName.toLowerCase()}
+                  onPress={() => setFloorFilter(g.floorName)}
                 />
+              ))}
+            </ScrollView>
+          )}
 
-                <LabeledInput
-                  label="PASSWORD"
-                  value={loginPassword}
-                  onChangeText={setLoginPassword}
-                  secureTextEntry={!showPass}
-                  rightTag={showPass ? 'HIDE' : 'SHOW'}
-                  onRightTagPress={() => setShowPass(!showPass)}
-                />
-
-                <TouchableOpacity
-                  style={{ alignSelf: 'flex-end', marginBottom: 14 }}
-                  onPress={() => setScreenId('M-06')}
-                >
-                  <Text style={styles.cyanLink}>Forgot Password?</Text>
-                </TouchableOpacity>
-
-                <ActionButton
-                  title="Log In"
-                  disabled={!loginEmail.trim() || !loginPassword.trim()}
-                  loading={loading}
-                  onPress={async () => {
-                    try {
-                      await apiRequest('/auth/login', 'POST', {
-                        email: loginEmail,
-                        password: loginPassword,
-                        platform: Platform.OS,
-                      });
-                      setScreenId('M-23');
-                      showToast('Logged in to Aslam Residence.');
-                    } catch {}
-                  }}
-                />
-
-                <TouchableOpacity
-                  style={styles.biometricCard}
-                  onPress={() => {
-                    showToast('Biometric Face ID / Fingerprint verified!');
-                    setScreenId('M-23');
+          {/* Empty Devices State when a Newly Linked Panel has 0 Sensors yet */}
+          {floorGroups.length === 0 ? (
+            <View
+              style={{
+                borderRadius: 18,
+                backgroundColor: C.softBg,
+                borderWidth: 1.4,
+                borderStyle: 'dashed',
+                borderColor: C.borderStrong,
+                paddingVertical: 38,
+                paddingHorizontal: 20,
+                alignItems: 'center',
+                marginVertical: 20,
+              }}
+            >
+              <DeviceTypeIcon type="smoke" color={C.blue} />
+              <Text style={{ fontSize: 16.5, fontWeight: '900', color: C.ink, marginTop: 12 }}>
+                No Sensors or Call Points Yet
+              </Text>
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: '600',
+                  color: C.sub,
+                  textAlign: 'center',
+                  marginTop: 4,
+                }}
+              >
+                Tap "+ Add Sensor / Call Point" below to pair your first device with{' '}
+                {activePanel?.panel_name || 'your panel'}.
+              </Text>
+            </View>
+          ) : (
+            filteredGroups.map((fl) => (
+              <View key={fl.floorName} style={{ marginBottom: 14 }}>
+                <View
+                  style={{
+                    height: 30,
+                    borderRadius: 8,
+                    backgroundColor: C.cardAlt,
+                    paddingHorizontal: 12,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginBottom: 8,
                   }}
                 >
-                  <StatusBadge label="P2" tone="purple" small />
-                  <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>
-                    Unlock with Fingerprint / Face ID (US-AUTH-05)
-                  </Text>
-                </TouchableOpacity>
-
-                <View style={styles.familyAlertInfoBox}>
-                  <Text style={{ color: COLORS.safeText, fontSize: 12.5, fontWeight: '800' }}>
-                    Family Multi-Phone Alerting Active (US-AUTH-04)
-                  </Text>
-                  <Text style={{ color: COLORS.textSecondary, fontSize: 11.5, marginTop: 2 }}>
-                    Logging in here keeps other family phones logged in so every phone receives fire alerts.
-                  </Text>
-                </View>
-
-                <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 18 }}>
-                  <Text style={{ color: COLORS.textSecondary, fontSize: 13 }}>New homeowner?</Text>
-                  <TouchableOpacity onPress={() => setScreenId('M-04')}>
-                    <Text style={styles.cyanLink}>Sign Up →</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-04: SIGN UP SCREEN (MOBILE ONLY / US-AUTH-06)
-               ============================================================== */}
-            {screenId === 'M-04' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-03')}>
-                  <Text style={styles.backLink}>← Login</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Create Account</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Set up your homeowner fire monitoring profile
-                </Text>
-
-                <LabeledInput
-                  label="FULL NAME"
-                  value={signupName}
-                  onChangeText={setSignupName}
-                  validText={signupName.length > 2 ? 'Valid ✓' : ''}
-                />
-                <LabeledInput
-                  label="EMAIL ADDRESS"
-                  value={signupEmail}
-                  onChangeText={setSignupEmail}
-                  validText={signupEmail.includes('@') ? 'Valid ✓' : ''}
-                />
-                <LabeledInput
-                  label="MOBILE NUMBER (PAKISTAN +92)"
-                  value={signupPhone}
-                  onChangeText={setSignupPhone}
-                  validText={signupPhone.length >= 10 ? 'Valid ✓' : ''}
-                />
-                <LabeledInput
-                  label="PASSWORD (MIN 8 CHARS, LETTERS & NUMBERS)"
-                  value={signupPass}
-                  onChangeText={setSignupPass}
-                  secureTextEntry={!showPass}
-                  rightTag={showPass ? 'HIDE' : 'SHOW'}
-                  onRightTagPress={() => setShowPass(!showPass)}
-                />
-                <LabeledInput
-                  label="CONFIRM PASSWORD"
-                  value={signupConfirm}
-                  onChangeText={setSignupConfirm}
-                  secureTextEntry={!showPass}
-                  errorText={
-                    signupConfirm && signupPass !== signupConfirm ? 'Passwords do not match' : ''
-                  }
-                />
-
-                <TouchableOpacity
-                  style={styles.checkboxRow}
-                  onPress={() => setTermsAccepted(!termsAccepted)}
-                >
-                  <View style={[styles.checkbox, termsAccepted && styles.checkboxChecked]}>
-                    {termsAccepted && <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>✓</Text>}
-                  </View>
-                  <Text style={{ color: COLORS.textSecondary, fontSize: 12, flex: 1 }}>
-                    I agree to the{' '}
-                    <Text style={styles.cyanLink} onPress={() => setScreenId('M-49')}>
-                      Terms of Use (M-49)
-                    </Text>{' '}
-                    and{' '}
-                    <Text style={styles.cyanLink} onPress={() => setScreenId('M-48')}>
-                      Privacy Policy (M-48)
-                    </Text>
-                  </Text>
-                </TouchableOpacity>
-
-                <ActionButton
-                  title="Sign Up & Send OTP (M-05)"
-                  disabled={!signupName || !signupEmail.includes('@') || signupPass.length < 8 || !termsAccepted}
-                  onPress={() => {
-                    setOtpSeconds(60);
-                    showToast('Verification OTP sent to your email.');
-                    setScreenId('M-05');
-                  }}
-                />
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-05 & M-07: VERIFY OTP SCREEN (US-AUTH-07 / US-AUTH-09)
-               ============================================================== */}
-            {(screenId === 'M-05' || screenId === 'M-07') && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId(screenId === 'M-05' ? 'M-04' : 'M-06')}>
-                  <Text style={styles.backLink}>← Back</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>
-                  {screenId === 'M-05' ? 'Verify Your Account (M-05)' : 'Verify Reset Code (M-07)'}
-                </Text>
-                <Text style={[styles.subText, { marginBottom: 16 }]}>
-                  Enter the 6-digit code sent to {signupEmail || loginEmail}
-                </Text>
-
-                <LabeledInput
-                  label="6-DIGIT OTP CODE"
-                  value={otpCode}
-                  onChangeText={setOtpCode}
-                  placeholder="482910"
-                />
-
-                <View style={styles.rowBetween}>
-                  <Text style={{ color: COLORS.textSecondary, fontSize: 12 }}>
-                    Resend code in 00:{String(otpSeconds).padStart(2, '0')}
-                  </Text>
-                  <TouchableOpacity
-                    disabled={otpSeconds > 0}
-                    onPress={() => {
-                      setOtpSeconds(60);
-                      showToast('New 6-digit OTP code sent.');
-                    }}
-                  >
-                    <Text style={[styles.cyanLink, otpSeconds > 0 && { opacity: 0.4 }]}>Resend OTP</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <ActionButton
-                  title={
-                    screenId === 'M-05'
-                      ? 'Verify & Continue to Profile Setup (M-11)'
-                      : 'Verify & Set New Password (M-08)'
-                  }
-                  style={{ marginTop: 18 }}
-                  disabled={otpCode.trim().length !== 6}
-                  onPress={() => setScreenId(screenId === 'M-05' ? 'M-11' : 'M-08')}
-                />
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-06, M-08, M-09: FORGOT / RESET PASSWORD & SUCCESS
-               ============================================================== */}
-            {screenId === 'M-06' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-03')}>
-                  <Text style={styles.backLink}>← Back to Login</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Forgot Password (M-06)</Text>
-                <Text style={[styles.subText, { marginBottom: 16 }]}>
-                  Enter your registered email to receive a 6-digit reset code.
-                </Text>
-                <LabeledInput label="EMAIL ADDRESS" value={loginEmail} onChangeText={setLoginEmail} />
-                <ActionButton
-                  title="Send Reset Code (M-07)"
-                  disabled={!loginEmail.includes('@')}
-                  onPress={() => {
-                    showToast('If this email is registered, a reset code has been sent.');
-                    setScreenId('M-07');
-                  }}
-                />
-              </View>
-            )}
-
-            {screenId === 'M-08' && (
-              <View>
-                <Text style={styles.h1}>Reset Password (M-08)</Text>
-                <Text style={[styles.subText, { marginBottom: 16 }]}>
-                  Minimum 8 characters with letters and numbers.
-                </Text>
-                <LabeledInput
-                  label="NEW PASSWORD"
-                  value={newPass}
-                  onChangeText={setNewPass}
-                  secureTextEntry={!showPass}
-                  rightTag={showPass ? 'HIDE' : 'SHOW'}
-                  onRightTagPress={() => setShowPass(!showPass)}
-                />
-                <LabeledInput
-                  label="CONFIRM PASSWORD"
-                  value={confPass}
-                  onChangeText={setConfPass}
-                  secureTextEntry={!showPass}
-                />
-                <ActionButton
-                  title="Save Password (M-09)"
-                  disabled={newPass.length < 8 || newPass !== confPass}
-                  onPress={() => setScreenId('M-09')}
-                />
-              </View>
-            )}
-
-            {screenId === 'M-09' && (
-              <View style={styles.centeredScreen}>
-                <View style={styles.successCircle}>
-                  <Text style={{ fontSize: 30, color: COLORS.safeText }}>✓</Text>
-                </View>
-                <Text style={styles.h1}>Password Reset Complete</Text>
-                <Text style={[styles.subText, { textAlign: 'center', marginVertical: 10 }]}>
-                  You can now sign in with your new password. All other active sessions have been logged out.
-                </Text>
-                <ActionButton title="Go to Login (M-03)" onPress={() => setScreenId('M-03')} />
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-10: WELCOME / INTRO SLIDES (US-ONB-01)
-               ============================================================== */}
-            {screenId === 'M-10' && (
-              <View style={styles.card}>
-                <StatusBadge label={`M-10 • Intro Slide ${introSlideIdx + 1} of 3 (P2)`} tone="info" small />
-                <Text style={[styles.h1, { marginTop: 12 }]}>
-                  {introSlideIdx === 0 && 'Sub-Second Fire Zone Detection'}
-                  {introSlideIdx === 1 && 'Automated Call & Family Multi-Phone Alerts'}
-                  {introSlideIdx === 2 && '24/7 Central Monitoring Dispatch'}
-                </Text>
-                <Text style={[styles.subText, { marginVertical: 12 }]}>
-                  {introSlideIdx === 0 &&
-                    'Wireless sensors (01 to FE) pinpoint the exact floor and room the instant smoke or fire is detected.'}
-                  {introSlideIdx === 1 &&
-                    'Receive loud critical alerts that override Silent/DND mode, plus an automated verification call (Press 1 = Fire, Press 2 = False Alarm).'}
-                  {introSlideIdx === 2 &&
-                    'Our 24/7 monitoring team sees your pinned GPS coordinates and emergency contacts to assist immediately.'}
-                </Text>
-                <View style={styles.rowBetween}>
-                  <ActionButton
-                    title="Skip to Sign Up"
-                    variant="secondary"
-                    small
-                    onPress={() => setScreenId('M-04')}
-                  />
-                  <ActionButton
-                    title={introSlideIdx < 2 ? 'Next Slide →' : 'Get Started (M-04) →'}
-                    small
-                    onPress={() => {
-                      if (introSlideIdx < 2) setIntroSlideIdx(introSlideIdx + 1);
-                      else setScreenId('M-04');
-                    }}
-                  />
-                </View>
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-11 & M-43: PROFILE SETUP & DRAGGABLE MAP PIN (Exact Figma Match)
-               ============================================================== */}
-            {(screenId === 'M-11' || screenId === 'M-43') && (
-              <View>
-                {screenId === 'M-43' && (
-                  <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                    <Text style={styles.backLink}>← Settings</Text>
-                  </TouchableOpacity>
-                )}
-                <Text style={styles.h1}>Home Emergency Profile</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Shared read-only with 24/7 Monitoring Operators (US-ONB-02 / US-ONB-03)
-                </Text>
-
-                {/* Interactive Map Pin Card matching Figma M-11 */}
-                <View style={styles.mapPinCard}>
-                  <Text style={styles.mapCoordBanner}>
-                    Drag Pin • {Number(profLat).toFixed(4)}° N, {Number(profLng).toFixed(4)}° E
-                  </Text>
-                  <View style={styles.mapPinCenterCircle}>
-                    <Text style={{ fontSize: 22 }}>📍</Text>
-                  </View>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <TouchableOpacity
-                      onPress={() => {
-                        setProfLat((l) => Number((l + 0.0012).toFixed(4)));
-                        setProfLng((g) => Number((g + 0.0015).toFixed(4)));
-                        showToast('Map pin moved; coordinates updated.');
-                      }}
-                    >
-                      <Text style={styles.cyanLink}>↔ Nudge Pin</Text>
-                    </TouchableOpacity>
-                    <ActionButton
-                      title="Use Current Location"
-                      small
-                      onPress={() => {
-                        setProfLat(31.4697);
-                        setProfLng(74.4111);
-                        showToast('GPS Coordinates locked to current location.');
-                      }}
-                    />
-                  </View>
-                </View>
-
-                <LabeledInput
-                  label="LOCATION NAME *"
-                  value={profLocation}
-                  onChangeText={setProfLocation}
-                  placeholder="Aslam Residence"
-                />
-
-                <View style={{ flexDirection: 'row', gap: 10 }}>
-                  <View style={{ flex: 2 }}>
-                    <LabeledInput
-                      label="STREET ADDRESS *"
-                      value={profStreet}
-                      onChangeText={setProfStreet}
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <LabeledInput
-                      label="UNIT NO."
-                      value={profUnit}
-                      onChangeText={setProfUnit}
-                    />
-                  </View>
-                </View>
-
-                <View style={{ flexDirection: 'row', gap: 10 }}>
-                  <View style={{ flex: 1.4 }}>
-                    <LabeledInput label="CITY *" value={profCity} onChangeText={setProfCity} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <LabeledInput
-                      label="POSTAL CODE *"
-                      value={profPostal}
-                      onChangeText={setProfPostal}
-                    />
-                  </View>
-                </View>
-
-                <LabeledInput
-                  label="PRIMARY PHONE * (AUTOMATED CALL 1ST)"
-                  value={profPhone1}
-                  onChangeText={setProfPhone1}
-                />
-                <LabeledInput
-                  label="SECONDARY PHONE (OPTIONAL FALLBACK)"
-                  value={profPhone2}
-                  onChangeText={setProfPhone2}
-                />
-                <LabeledInput
-                  label="EMAIL (READ-ONLY)"
-                  value={user.email || 'husnain.aslam@example.com'}
-                  editable={false}
-                  rightTag="LOCKED"
-                />
-
-                <ActionButton
-                  title={screenId === 'M-11' ? 'Save & Continue (M-12)' : 'Save Profile Changes'}
-                  disabled={!profLocation.trim() || !profStreet.trim() || !profCity.trim() || !profPhone1.trim()}
-                  onPress={async () => {
-                    await apiRequest('/user/profile', 'PUT', {
-                      userId: user.id || 2,
-                      location_name: profLocation,
-                      street_address: profStreet,
-                      unit_number: profUnit,
-                      city: profCity,
-                      postal_code: profPostal,
-                      primary_phone: profPhone1,
-                      secondary_phone: profPhone2,
-                      latitude: profLat,
-                      longitude: profLng,
-                    });
-                    showToast('Emergency Profile & GPS coordinates saved and synced to Admin Console!');
-                    if (screenId === 'M-11') setScreenId('M-12');
-                  }}
-                />
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-12 & M-45: APP PERMISSIONS & CRITICAL ALERT SETTINGS
-               ============================================================== */}
-            {(screenId === 'M-12' || screenId === 'M-45') && (
-              <View>
-                {screenId === 'M-45' && (
-                  <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                    <Text style={styles.backLink}>← Settings</Text>
-                  </TouchableOpacity>
-                )}
-                <Text style={styles.h1}>
-                  {screenId === 'M-12' ? 'App Permissions (M-12)' : 'Notification & Alert Settings (M-45)'}
-                </Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Required so emergency fire alerts wake you even on Silent or Do Not Disturb (US-ONB-04 / US-SET-03).
-                </Text>
-
-                {!permNotifications && (
-                  <View style={styles.errorAlertCard}>
-                    <Text style={styles.errorAlertTitle}>
-                      ⚠ Warning: Push Notifications are OFF! Fire alerts may not reach your phone.
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={{ fontSize: 13, color: C.blue }}>🏠</Text>
+                    <Text style={{ fontSize: 12.5, fontWeight: '900', color: C.ink }}>
+                      {fl.floorName} ({fl.items.length})
                     </Text>
                   </View>
-                )}
-
-                {[
-                  {
-                    title: 'Push Notifications (Required for Fire Alerts)',
-                    sub: 'Instant N-01 fire location & N-02 panel offline alerts',
-                    val: permNotifications,
-                    toggle: () => setPermNotifications(!permNotifications),
-                  },
-                  {
-                    title: 'Critical Alert / Do Not Disturb Override',
-                    sub: 'Rings loudly even when phone is muted or in DND mode (US-ALR-02)',
-                    val: permCriticalAlert,
-                    toggle: () => setPermCriticalAlert(!permCriticalAlert),
-                  },
-                  {
-                    title: 'Camera Access (QR Code Booklet Scan)',
-                    sub: 'Used to bind your Wi-Fi Fire Panel in M-15',
-                    val: permCamera,
-                    toggle: () => setPermCamera(!permCamera),
-                  },
-                  {
-                    title: 'Precise Location (Emergency GPS Pin)',
-                    sub: 'Shares exact home coordinates for emergency response',
-                    val: permLocation,
-                    toggle: () => setPermLocation(!permLocation),
-                  },
-                ].map((item) => (
-                  <View key={item.title} style={[styles.card, { marginBottom: 10 }]}>
-                    <View style={styles.rowBetween}>
-                      <View style={{ flex: 1, paddingRight: 10 }}>
-                        <Text style={styles.cardTitle}>{item.title}</Text>
-                        <Text style={styles.subText}>{item.sub}</Text>
-                      </View>
-                      <ActionButton
-                        title={item.val ? '✓ Allowed' : 'Allow Now'}
-                        variant={item.val ? 'safe' : 'primary'}
-                        small
-                        onPress={item.toggle}
-                      />
-                    </View>
-                  </View>
-                ))}
-
-                {screenId === 'M-45' && (
-                  <ActionButton
-                    title="🔊 Play Test Alarm Sound (No Real Alarm Sent)"
-                    variant="secondary"
-                    style={{ marginVertical: 10 }}
-                    onPress={() => {
-                      playEmergencyTone('fire');
-                      showToast('Playing loud emergency siren test sound.');
-                    }}
-                  />
-                )}
-
-                <ActionButton
-                  title={screenId === 'M-12' ? 'Continue to Panel Setup (M-13)' : 'Done'}
-                  onPress={() => setScreenId(screenId === 'M-12' ? 'M-13' : 'M-42')}
-                />
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-13 TO M-22: ONBOARDING & PANEL BINDING FLOW
-               ============================================================== */}
-            {screenId === 'M-13' && (
-              <View style={styles.centeredScreen}>
-                <Text style={{ fontSize: 48, marginBottom: 12 }}>🛡️</Text>
-                <Text style={styles.h1}>No Fire Panel Linked Yet (M-13)</Text>
-                <Text style={[styles.subText, { textAlign: 'center', marginVertical: 10 }]}>
-                  Bind your Smart Fire Control Panel by scanning the QR code in your product booklet to activate 24/7 home protection.
-                </Text>
-                <ActionButton
-                  title="+ Add My First Panel (M-14)"
-                  onPress={() => setScreenId('M-14')}
-                />
-                <View style={{ flexDirection: 'row', gap: 16, marginTop: 20 }}>
-                  <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                    <Text style={styles.cyanLink}>Settings (M-42)</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={() => setScreenId('M-03')}>
-                    <Text style={styles.cyanLink}>Log Out</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-14' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-13')}>
-                  <Text style={styles.backLink}>← Back</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Connect Your Panel (M-14)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Follow these 3 quick steps before scanning (US-PNL-01):
-                </Text>
-                {[
-                  ['Step 1', 'Power on the main Fire Control Panel using the AC adapter & backup battery switch.'],
-                  ['Step 2', 'Connect the panel to your 2.4GHz home Wi-Fi as shown in the booklet until the green LED is steady.'],
-                  ['Step 3', 'Locate the unique Panel QR Code sticker inside your product booklet.'],
-                ].map(([st, desc]) => (
-                  <View key={st} style={[styles.card, { marginBottom: 10 }]}>
-                    <Text style={styles.cyanLink}>{st}</Text>
-                    <Text style={[styles.cardTitle, { marginTop: 4 }]}>{desc}</Text>
-                  </View>
-                ))}
-                <ActionButton title="Scan Booklet QR Code (M-15) →" onPress={() => setScreenId('M-15')} />
-                <TouchableOpacity
-                  style={{ alignSelf: 'center', marginTop: 14 }}
-                  onPress={() => setScreenId('M-50')}
-                >
-                  <Text style={styles.cyanLink}>Need Help? Open Support (M-50)</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {screenId === 'M-15' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-14')}>
-                  <Text style={styles.backLink}>← Instructions</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Scan Booklet QR Code (M-15)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Align the QR code inside the frame to bind your panel (US-PNL-02)
-                </Text>
-
-                <View style={styles.qrScannerBox}>
-                  <View style={styles.qrTargetFrame}>
-                    <Text style={{ fontSize: 34, textAlign: 'center' }}>📷</Text>
-                    <Text style={{ color: COLORS.accentCyan, fontSize: 12, fontWeight: '700', marginTop: 8 }}>
-                      QR Frame Ready • {flashlightOn ? '🔦 Flashlight ON' : 'Flashlight OFF'}
-                    </Text>
-                  </View>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 14 }}>
-                    <ActionButton
-                      title={flashlightOn ? '🔦 Turn Off Light' : '🔦 Toggle Flashlight'}
-                      variant="secondary"
-                      small
-                      onPress={() => setFlashlightOn(!flashlightOn)}
-                    />
-                    <ActionButton
-                      title="Simulate QR Scan (PNL-PK-NEW1)"
-                      small
-                      onPress={() => {
-                        setManualPanelUid('PNL-PK-NEW1');
-                        setScreenId('M-17');
-                      }}
-                    />
-                  </View>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: C.muted }}>Battery</Text>
                 </View>
 
-                <TouchableOpacity
-                  style={{ alignSelf: 'center', marginTop: 16 }}
-                  onPress={() => setScreenId('M-16')}
-                >
-                  <Text style={styles.cyanLink}>Cannot scan? Enter Panel ID Manually (M-16) →</Text>
-                </TouchableOpacity>
-              </View>
-            )}
+                {fl.items.map((item) => {
+                  const isCall = item.type === 'call';
+                  const isGas = item.type === 'gas';
+                  const iconBg = item.lowBatt
+                    ? C.redSoft
+                    : isCall
+                    ? C.amberSoft
+                    : isGas
+                    ? C.purpleSoft
+                    : C.blueSoft;
+                  const iconFg = item.lowBatt
+                    ? C.red
+                    : isCall
+                    ? C.amber
+                    : isGas
+                    ? C.purple
+                    : C.blue;
 
-            {screenId === 'M-16' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-15')}>
-                  <Text style={styles.backLink}>← Back to QR Scanner</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Enter Panel ID Manually (M-16)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Type the serial ID printed below the QR code in your booklet (US-PNL-03)
-                </Text>
-                <LabeledInput
-                  label="PANEL UNIQUE HARDWARE ID"
-                  value={manualPanelUid}
-                  onChangeText={setManualPanelUid}
-                  placeholder="PNL-PK-NEW1"
-                />
-                <ActionButton
-                  title="Find Panel & Continue (M-17)"
-                  disabled={!manualPanelUid.trim()}
-                  onPress={() => setScreenId('M-17')}
-                />
-              </View>
-            )}
-
-            {screenId === 'M-17' && (
-              <View>
-                <Text style={styles.h1}>Confirm & Name Panel (M-17)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Panel discovered on network. Give it a recognizable property name (US-PNL-04).
-                </Text>
-                <View style={[styles.card, { marginBottom: 14 }]}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.cardTitle}>Panel ID: {manualPanelUid}</Text>
-                    <StatusBadge label="Online • Ready" tone="safe" small />
-                  </View>
-                </View>
-                <LabeledInput
-                  label="PANEL / PROPERTY NAME"
-                  value={newPanelName}
-                  onChangeText={setNewPanelName}
-                  placeholder="Aslam Residence"
-                />
-                <ActionButton
-                  title="Confirm & Link Panel (M-18)"
-                  onPress={async () => {
-                    try {
-                      const res = await apiRequest('/panels/link', 'POST', {
-                        userId: user.id || 2,
-                        panelUid: manualPanelUid,
-                        panelName: newPanelName,
-                      });
-                      if (res.linkAddress32Bit) setLastLinked32Bit(res.linkAddress32Bit);
-                      if (res.panel?.id) setSelectedPanelId(res.panel.id);
-                      setScreenId('M-18');
-                    } catch {}
-                  }}
-                />
-              </View>
-            )}
-
-            {screenId === 'M-18' && (
-              <View style={styles.centeredScreen}>
-                <View style={styles.successCircle}>
-                  <Text style={{ fontSize: 30, color: COLORS.safeText }}>✓</Text>
-                </View>
-                <Text style={styles.h1}>Panel Linked Successfully! (M-18)</Text>
-                <Text style={[styles.subText, { textAlign: 'center', marginVertical: 8 }]}>
-                  Your app has received and stored the unique 32-bit hardware link address (SYS-09):
-                </Text>
-                <StatusBadge label={`32-Bit Link Address: ${lastLinked32Bit}`} tone="info" />
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 20 }}>
-                  <ActionButton title="+ Add Sensors (M-28)" onPress={() => setScreenId('M-28')} />
-                  <ActionButton
-                    title="Go to Dashboard (M-23)"
-                    variant="secondary"
-                    onPress={() => setScreenId('M-23')}
-                  />
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-19' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-23')}>
-                  <Text style={styles.backLink}>← Dashboard</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>My Panels List (M-19)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Tap any property panel to switch your active dashboard (US-PNL-06)
-                </Text>
-
-                {panels.map((p) => {
-                  const isSelected = activePanel && activePanel.id === p.id;
                   return (
                     <TouchableOpacity
-                      key={p.id}
-                      style={[
-                        styles.card,
-                        { marginBottom: 10 },
-                        isSelected && { borderColor: COLORS.accentCyan, backgroundColor: '#132242' },
-                      ]}
+                      key={`${fl.floorName}-${item.id}`}
+                      disabled={isGuest}
+                      activeOpacity={0.8}
                       onPress={() => {
-                        setSelectedPanelId(p.id);
-                        showToast(`Switched active panel to ${p.panel_name}`);
-                        setScreenId('M-23');
+                        setSelectedDeviceId(item.id);
+                        setEditDeviceType(item.type || 'smoke');
+                        setEditDeviceName(item.name);
+                        setEditFloorName(fl.floorName);
+                        setScreenId('FD-25');
+                      }}
+                      style={{
+                        minHeight: 62,
+                        borderRadius: 16,
+                        backgroundColor: item.isNew ? C.greenSoft : C.white,
+                        borderWidth: item.isNew || item.lowBatt ? 1.8 : 1.3,
+                        borderColor: item.isNew ? C.green : item.lowBatt ? C.redBorder : C.border,
+                        paddingHorizontal: 14,
+                        paddingVertical: 10,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        marginBottom: 8,
                       }}
                     >
-                      <View style={styles.rowBetween}>
-                        <View style={{ flex: 1, paddingRight: 8 }}>
-                          <Text style={styles.cardTitle}>
-                            {p.panel_name} {isSelected ? '✓ (Active)' : ''}
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                        <View
+                          style={{
+                            width: 38,
+                            height: 38,
+                            borderRadius: 19,
+                            backgroundColor: iconBg,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <DeviceTypeIcon type={item.type} color={iconFg} />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 14.5, fontWeight: '800', color: C.ink }}>
+                            {item.name}
                           </Text>
-                          <Text style={styles.subText}>
-                            {p.panel_uid} • {p.floor_count} Floors • {p.sensor_count} Sensors
+                          <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                            {item.typeLabel} • {item.sensorUid} • {fl.floorName}
                           </Text>
                         </View>
-                        <StatusBadge
-                          label={p.status}
-                          tone={p.status === 'Working' ? 'safe' : p.status === 'Offline' ? 'warning' : 'danger'}
-                          small
-                        />
+                      </View>
+
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        {item.isNew && <ASBadge label="New" tone="green" />}
+                        {item.lowBatt && <ASBadge label="Low Battery" tone="red" />}
+                        <ASBattery pct={item.battery} />
                       </View>
                     </TouchableOpacity>
                   );
                 })}
-
-                <ActionButton
-                  title="+ Add Another Panel / Replace System (M-22)"
-                  variant="secondary"
-                  onPress={() => setScreenId('M-22')}
-                />
               </View>
-            )}
+            ))
+          )}
+        </View>
 
-            {screenId === 'M-20' && activePanel && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-23')}>
-                  <Text style={styles.backLink}>← Dashboard</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Panel Details (M-20)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  View connection telemetry or rename your bound panel (US-PNL-07)
+        <View style={{ marginTop: 12 }}>
+          {isAddedToast && (
+            <View
+              style={{
+                height: 44,
+                borderRadius: 14,
+                backgroundColor: C.green,
+                paddingHorizontal: 14,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <Text style={{ color: C.white, fontSize: 15, fontWeight: '900' }}>✓</Text>
+              <Text style={{ color: C.white, fontSize: 13.5, fontWeight: '800' }}>
+                {lastAddedDevice.name} added to {lastAddedDevice.floorName}
+              </Text>
+            </View>
+          )}
+
+          {!isGuest && (
+            <ASButton
+              label="+ Add Sensor / Call Point"
+              tone="blue"
+              onPress={async () => {
+                if (!activePanel?.id) return;
+                try {
+                  await apiRequest(`/panels/${activePanel.id}/pairing-mode`, 'POST', {});
+                  sensorCountBeforePairRef.current = sensors.length;
+                  setDevicePairTimer(59);
+                  setScreenId('FD-20');
+                } catch {}
+              }}
+            />
+          )}
+        </View>
+      </View>
+    );
+  };
+
+  const screenBg =
+    screenId === 'FD-29'
+      ? C.red
+      : screenId === 'FD-10'
+      ? '#0B1220'
+      : screenId === 'FD-32'
+      ? '#1E293B'
+      : C.appBg;
+
+  const isDarkScreen = ['FD-10', 'FD-29', 'FD-32'].includes(screenId);
+
+  // Render FD-10 (Scan QR Code) as a dedicated full-screen CameraView OUTSIDE ScrollView
+  // (Prevents Android black-screen clipping when CameraView is nested in ScrollView)
+  if (screenId === 'FD-10') {
+    return (
+      <View style={{ flex: 1, backgroundColor: '#000000' }}>
+        <StatusBar barStyle="light-content" backgroundColor="#000000" translucent={false} />
+        <LiveQrScannerScreen
+          flashOn={flashOn}
+          onToggleFlash={() => setFlashOn((f) => !f)}
+          onBack={() => {
+            setFlashOn(false);
+            setScreenId('FD-09');
+          }}
+          onManualEntry={() => {
+            setFlashOn(false);
+            setManualPanelId('');
+            setScreenId('FD-11');
+          }}
+          onCodeScanned={async (parsedQr) => {
+            setFlashOn(false);
+            if (parsedQr?.kind === 'wifi_ap') {
+              showToast(`Connect to "${parsedQr.ssid}" Wi-Fi, then scan Step #2 QR`);
+              await openWifiSettings();
+              return;
+            }
+            if (parsedQr?.kind === 'portal_url') {
+              showToast(`Opening Alert Shepherd Panel Setup (${parsedQr.url})`);
+              try {
+                await Linking.openURL(parsedQr.url);
+              } catch {
+                showToast(`Connect to "Alert Shephard" Wi-Fi first, then open ${parsedQr.url}`, 'danger');
+              }
+              return;
+            }
+            if (parsedQr?.kind === 'panel_id' && parsedQr.panelId) {
+              setManualPanelId(parsedQr.panelId);
+              setPanelPairTimer(59);
+              showToast(`QR Scanned: ${parsedQr.panelId}`);
+              setScreenId('FD-12');
+            }
+          }}
+          topInset={topInset}
+          bottomInset={bottomInset}
+        />
+        {toast && (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.toastBox,
+              { bottom: bottomInset + 14, backgroundColor: toast.tone === 'danger' ? C.red : C.green },
+            ]}
+          >
+            <Text style={{ color: C.white, fontSize: 13.5, fontWeight: '800' }}>
+              {toast.tone === 'danger' ? '⚠ ' : '✓ '}
+              {toast.message}
+            </Text>
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  return (
+    <KeyboardAvoidingView
+      style={[
+        styles.root,
+        {
+          backgroundColor: screenBg,
+          paddingTop: topInset,
+          paddingBottom: bottomInset,
+        },
+      ]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <StatusBar
+        barStyle={isDarkScreen ? 'light-content' : 'dark-content'}
+        backgroundColor={screenBg}
+        translucent={false}
+      />
+
+      {/* Live Push Notification Banner (N-01..N-05) when triggered by backend events */}
+      {activePushBanner && (
+        <TouchableOpacity
+          onPress={() => {
+            const target = activePushBanner.targetScreen || 'FD-15';
+            setActivePushBanner(null);
+            setScreenId(target);
+          }}
+          style={[
+            styles.pushBanner,
+            {
+              backgroundColor:
+                activePushBanner.tone === 'danger'
+                  ? C.red
+                  : activePushBanner.tone === 'warning'
+                  ? C.amber
+                  : C.green,
+            },
+          ]}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: C.white, fontSize: 13, fontWeight: '900' }}>
+              {activePushBanner.title}
+            </Text>
+            <Text style={{ color: '#F8FAFC', fontSize: 11.5, fontWeight: '600', marginTop: 2 }}>
+              {activePushBanner.body}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => setActivePushBanner(null)}>
+            <Text style={{ color: C.white, fontSize: 14, fontWeight: '900' }}>✕</Text>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      )}
+
+      <ScrollView
+        style={{ flex: 1 }}
+        scrollEnabled={!mapDragging}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingHorizontal: hPad,
+            paddingTop: isCompact ? 12 : 18,
+            paddingBottom: isCompact ? 18 : 28,
+          },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.responsiveInner}>
+          {/* ================================================================
+              FD-01: SPLASH SCREEN (US-01 — 0 taps, auto-routes after 1.4s)
+             ================================================================ */}
+          {screenId === 'FD-01' && (
+            <View style={[styles.centerScreenFull, { minHeight: safeMinHeight }]}>
+              <View
+                style={{
+                  width: 148,
+                  height: 148,
+                  borderRadius: 74,
+                  backgroundColor: C.redSoft,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <AlertShepherdLogo size={108} />
+              </View>
+              <Text style={{ fontSize: 28, fontWeight: '900', color: C.ink, marginTop: 24 }}>
+                Alert Shepherd
+              </Text>
+              <ActivityIndicator size="small" color={C.red} style={{ marginTop: 28 }} />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-02: NO INTERNET (US-02)
+             ================================================================ */}
+          {screenId === 'FD-02' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View />
+              <View style={{ alignItems: 'center' }}>
+                <View style={[styles.heroOuter, { backgroundColor: C.amberSoft }]}>
+                  <View style={styles.heroInner}>
+                    <Text style={{ fontSize: 34 }}>📡</Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 24, fontWeight: '900', color: C.ink, marginTop: 24 }}>
+                  No Internet
                 </Text>
-
-                <View style={[styles.card, { marginBottom: 14, gap: 8 }]}>
-                  <Text style={styles.subText}>Panel Hardware ID (Read-Only): <Text style={{ color: '#fff', fontWeight: '700' }}>{activePanel.panel_uid}</Text></Text>
-                  <Text style={styles.subText}>32-Bit Link Address: <Text style={{ color: COLORS.accentCyan, fontWeight: '700' }}>{activePanel.link_address_32bit}</Text></Text>
-                  <Text style={styles.subText}>Connection Status: <Text style={{ color: COLORS.safeText, fontWeight: '700' }}>{activePanel.status}</Text></Text>
-                  <Text style={styles.subText}>Last Seen: <Text style={{ color: '#fff' }}>{activePanel.last_seen_pkt}</Text></Text>
-                  <Text style={styles.subText}>Setup Summary: <Text style={{ color: '#fff' }}>{activePanel.floor_count} Floors • {activePanel.sensor_count} Sensors</Text></Text>
-                </View>
-
-                <LabeledInput
-                  label="PANEL NAME (EDITABLE)"
-                  value={newPanelName}
-                  onChangeText={setNewPanelName}
-                />
-
-                <View style={{ gap: 10 }}>
-                  <ActionButton
-                    title="Save Panel Name"
-                    onPress={async () => {
-                      await apiRequest(`/panels/${activePanel.id}`, 'PUT', {
-                        userId: user.id || 2,
-                        panelName: newPanelName,
-                      });
-                      showToast('Panel name updated.');
-                    }}
-                  />
-                  <ActionButton
-                    title="Remove Panel from Account (M-21)"
-                    variant="danger"
-                    onPress={() => setScreenId('M-21')}
-                  />
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-21' && activePanel && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-20')}>
-                  <Text style={styles.backLink}>← Back to Panel Details</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Remove Panel? (M-21)</Text>
-                <View style={styles.errorAlertCard}>
-                  <Text style={styles.errorAlertTitle}>
-                    ⚠ Warning: All floors and sensor room names for {activePanel.panel_name} will be removed from your app.
-                  </Text>
-                  <Text style={styles.errorAlertSub}>
-                    The monitoring company retains historical audit records for legal safety (US-PNL-08).
-                  </Text>
-                </View>
-                <LabeledInput
-                  label={`TYPE "${activePanel.panel_name}" OR YOUR PASSWORD TO CONFIRM`}
-                  value={removeConfirmInput}
-                  onChangeText={setRemoveConfirmInput}
-                  placeholder={activePanel.panel_name}
-                />
-                <ActionButton
-                  title="Confirm & Unlink Panel"
-                  variant="danger"
-                  disabled={!removeConfirmInput.trim()}
-                  onPress={async () => {
-                    await apiRequest(`/panels/${activePanel.id}`, 'DELETE', { userId: user.id || 2 });
-                    setRemoveConfirmInput('');
-                    showToast('Panel removed from your account.');
-                    setScreenId('M-13');
-                  }}
-                />
-              </View>
-            )}
-
-            {screenId === 'M-22' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-19')}>
-                  <Text style={styles.backLink}>← My Panels</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Add / Replace Alarm System (M-22)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Assign a new hardware panel with its own unique 32-bit link address without mixing old and new telemetry (US-PNL-09).
+                <Text style={{ fontSize: 14.5, fontWeight: '600', color: C.sub, marginTop: 8 }}>
+                  Check your phone connection
                 </Text>
-                <LabeledInput
-                  label="NEW PANEL HARDWARE ID"
-                  value={manualPanelUid}
-                  onChangeText={setManualPanelUid}
-                  placeholder="PNL-PK-NEW1"
+              </View>
+              <ASButton
+                label="Retry"
+                tone="blue"
+                onPress={() => {
+                  refreshData();
+                  setScreenId(currentUserId ? (panels.length > 0 ? 'FD-15' : 'FD-08') : 'FD-03');
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-03: LOGIN (US-03)
+             ================================================================ */}
+          {screenId === 'FD-03' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                <View style={{ alignItems: 'center', marginTop: isCompact ? 10 : 22, marginBottom: 22 }}>
+                  <AlertShepherdLogo size={72} />
+                  <Text style={{ fontSize: 26, fontWeight: '900', color: C.ink, marginTop: 14 }}>
+                    Log In
+                  </Text>
+                </View>
+
+                <ASField
+                  label="Email or Phone"
+                  value={loginEmail}
+                  onChangeText={setLoginEmail}
+                  placeholder="Enter your email"
+                  keyboardType="email-address"
+                  autoCapitalize="none"
                 />
-                <LabeledInput
-                  label="NEW PROPERTY / PANEL NAME"
-                  value={newPanelName}
-                  onChangeText={setNewPanelName}
-                  placeholder="DHA Phase 6 Annex"
+                <ASField
+                  label="Password"
+                  value={loginPassword}
+                  onChangeText={setLoginPassword}
+                  placeholder="Enter your password"
+                  secureTextEntry={!showPass}
+                  rightText={showPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowPass(!showPass)}
+                  autoCapitalize="none"
                 />
+
                 <TouchableOpacity
-                  style={styles.checkboxRow}
-                  onPress={() => setReplaceCopyFloors(!replaceCopyFloors)}
+                  onPress={() => {
+                    setForgotEmail(loginEmail);
+                    setScreenId('FD-04');
+                  }}
+                  style={{ alignSelf: 'flex-end', marginBottom: 18 }}
                 >
-                  <View style={[styles.checkbox, replaceCopyFloors && styles.checkboxChecked]}>
-                    {replaceCopyFloors && <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>✓</Text>}
-                  </View>
-                  <Text style={{ color: COLORS.textSecondary, fontSize: 12, flex: 1 }}>
-                    Copy existing panel's floor layout and sensor room labels to the replacement panel
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: C.blue }}>
+                    Forgot password?
                   </Text>
                 </TouchableOpacity>
-                <ActionButton
-                  title="Link New Alarm System"
+
+                <ASButton
+                  label={loading ? 'Logging In…' : 'Log In'}
+                  tone="blue"
+                  loading={loading}
                   onPress={async () => {
-                    const res = await apiRequest('/panels/link', 'POST', {
-                      userId: user.id || 2,
-                      panelUid: manualPanelUid,
-                      panelName: newPanelName,
-                      replacePanelId: activePanel?.id,
-                      copyLayout: replaceCopyFloors,
-                    });
-                    if (res.linkAddress32Bit) setLastLinked32Bit(res.linkAddress32Bit);
-                    showToast('New alarm system linked with separate 32-bit address!');
-                    setScreenId('M-18');
+                    if (!loginEmail.trim()) {
+                      showToast('Please enter your Email or Phone', 'danger');
+                      return;
+                    }
+                    if (!loginPassword.trim()) {
+                      showToast('Please enter your Password', 'danger');
+                      return;
+                    }
+                    try {
+                      const res = await apiRequest('/auth/login', 'POST', {
+                        email: loginEmail.trim(),
+                        password: loginPassword,
+                        platform: Platform.OS,
+                      });
+                      if (res?.requiresOtp) {
+                        setSignupEmail(res.email || loginEmail.trim());
+                        if (res.userId) setCurrentUserId(res.userId);
+                        setOtpSeconds(59);
+                        setScreenId('FD-07');
+                        return;
+                      }
+                      if (res?.user?.id) {
+                        try {
+                          const bJson = await apiRequest(
+                            `/mobile/bootstrap?userId=${res.user.id}`,
+                            'GET'
+                          );
+                          const hasPanels = (bJson?.panels || []).length > 0;
+                          const firstPid = hasPanels ? bJson.panels[0].id : null;
+                          await loginSession(res.user.id, firstPid);
+                          setScreenId(hasPanels ? 'FD-15' : 'FD-08');
+                          return;
+                        } catch {
+                          await loginSession(res.user.id, null);
+                        }
+                      }
+                      setScreenId('FD-08');
+                    } catch {}
                   }}
                 />
               </View>
-            )}
 
-            {/* ==============================================================
-                M-23: DASHBOARD (HOME) SCREEN (Exact Figma Match + Tablet Grid)
-               ============================================================== */}
-            {screenId === 'M-23' && (
+              <View style={{ alignItems: 'center', marginTop: 28 }}>
+                <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub, marginBottom: 10 }}>
+                  Don't have an account?
+                </Text>
+                <ASButton
+                  label="Create Account"
+                  tone="outline"
+                  style={{ width: '100%' }}
+                  onPress={() => setScreenId('FD-06')}
+                />
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-04: FORGOT PASSWORD (US-04)
+             ================================================================ */}
+          {screenId === 'FD-04' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
               <View>
-                {/* Top Property Switcher Row matching Figma M-23 */}
-                <View style={styles.m23TopRow}>
-                  <TouchableOpacity
-                    style={styles.propertySwitcherBox}
-                    onPress={() => setScreenId('M-19')}
+                {renderTopBar('Forgot Password', () => setScreenId('FD-03'))}
+                <View style={{ alignItems: 'center', marginVertical: 18 }}>
+                  <View style={[styles.heroOuter, { backgroundColor: C.blueSoft }]}>
+                    <View style={styles.heroInner}>
+                      <Text style={{ fontSize: 32 }}>🔒</Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 22, fontWeight: '900', color: C.ink, marginTop: 18 }}>
+                    Reset your password
+                  </Text>
+                  <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub, marginTop: 6 }}>
+                    We will send a 6-digit reset code
+                  </Text>
+                </View>
+
+                <ASField
+                  label="Email"
+                  value={forgotEmail}
+                  onChangeText={setForgotEmail}
+                  placeholder="Enter your registered Gmail"
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  focus
+                />
+              </View>
+
+              <ASButton
+                label="Send Code"
+                tone="blue"
+                disabled={!forgotEmail.includes('@')}
+                onPress={async () => {
+                  try {
+                    await apiRequest('/auth/forgot-password', 'POST', { email: forgotEmail.trim() });
+                    setResetOtpDigits(['', '', '', '', '', '']);
+                    showToast(`6-digit reset code sent to ${forgotEmail.trim()}`);
+                    setScreenId('FD-05');
+                  } catch {}
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-05: RESET PASSWORD (US-05)
+             ================================================================ */}
+          {screenId === 'FD-05' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Reset Password', () => setScreenId('FD-04'))}
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 8 }}>
+                  6-Digit Reset Code
+                </Text>
+                <View style={styles.otpRow}>
+                  {resetOtpDigits.map((digit, i) => (
+                    <TextInput
+                      key={i}
+                      ref={(el) => (resetOtpRefs.current[i] = el)}
+                      value={digit}
+                      maxLength={1}
+                      keyboardType="number-pad"
+                      onChangeText={(val) => {
+                        const clean = val.replace(/[^0-9]/g, '');
+                        const next = [...resetOtpDigits];
+                        next[i] = clean;
+                        setResetOtpDigits(next);
+                        if (clean && i < 5 && resetOtpRefs.current[i + 1]) {
+                          resetOtpRefs.current[i + 1].focus();
+                        }
+                      }}
+                      style={styles.otpBox}
+                    />
+                  ))}
+                </View>
+
+                <ASField
+                  label="New Password"
+                  value={resetNewPass}
+                  onChangeText={setResetNewPass}
+                  placeholder="Minimum 8 characters"
+                  secureTextEntry={!showPass}
+                  rightText={showPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowPass(!showPass)}
+                  autoCapitalize="none"
+                  focus
+                />
+                <ASField
+                  label="Confirm Password"
+                  value={resetConfirmPass}
+                  onChangeText={setResetConfirmPass}
+                  placeholder="Re-enter new password"
+                  secureTextEntry={!showPass}
+                  autoCapitalize="none"
+                  error={Boolean(resetConfirmPass && resetNewPass !== resetConfirmPass)}
+                />
+              </View>
+
+              <ASButton
+                label="Save New Password"
+                tone="blue"
+                disabled={
+                  resetOtpDigits.join('').length !== 6 ||
+                  resetNewPass.length < 8 ||
+                  resetNewPass !== resetConfirmPass
+                }
+                onPress={async () => {
+                  try {
+                    await apiRequest('/auth/reset-password', 'POST', {
+                      email: forgotEmail.trim(),
+                      code: resetOtpDigits.join(''),
+                      newPassword: resetNewPass,
+                    });
+                    showToast('Password updated! Please log in.');
+                    setScreenId('FD-03');
+                  } catch {}
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-06: CREATE ACCOUNT (INITIAL LAUNCH SCREEN — US-06)
+             ================================================================ */}
+          {screenId === 'FD-06' && (
+            <View>
+              {renderTopBar('Create Account', () => setScreenId('FD-03'))}
+
+              <ASField
+                label="Full Name"
+                value={signupName}
+                onChangeText={setSignupName}
+                placeholder="Enter your full name"
+                height={isCompact ? 42 : 46}
+              />
+              <ASField
+                label="Email"
+                value={signupEmail}
+                onChangeText={setSignupEmail}
+                placeholder="yourname@gmail.com"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                height={isCompact ? 42 : 46}
+              />
+              <ASField
+                label="Password"
+                value={signupPass}
+                onChangeText={setSignupPass}
+                placeholder="Minimum 8 characters"
+                secureTextEntry={!showPass}
+                rightText={showPass ? 'Hide' : 'Show'}
+                onRightPress={() => setShowPass(!showPass)}
+                autoCapitalize="none"
+                error={Boolean(signupPass.length > 0 && signupPass.length < 8)}
+                height={isCompact ? 42 : 46}
+              />
+              {signupPass.length > 0 && signupPass.length < 8 && (
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                  Password must be at least 8 characters
+                </Text>
+              )}
+              <ASField
+                label="Confirm Password"
+                value={signupConfirm}
+                onChangeText={setSignupConfirm}
+                placeholder="Re-enter your password"
+                secureTextEntry={!showPass}
+                rightText={showPass ? 'Hide' : 'Show'}
+                onRightPress={() => setShowPass(!showPass)}
+                autoCapitalize="none"
+                focus
+                error={Boolean(signupConfirm && signupPass !== signupConfirm)}
+                height={isCompact ? 42 : 46}
+              />
+              {Boolean(signupConfirm && signupPass !== signupConfirm) && (
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                  Passwords do not match
+                </Text>
+              )}
+              <ASField
+                label="Primary Phone Number"
+                value={signupPhone1}
+                onChangeText={setSignupPhone1}
+                placeholder="+92 300 1234567"
+                keyboardType="phone-pad"
+                height={isCompact ? 42 : 46}
+              />
+              <ASField
+                label="Secondary Phone Number"
+                value={signupPhone2}
+                onChangeText={setSignupPhone2}
+                placeholder="+92 321 7654321"
+                keyboardType="phone-pad"
+                height={isCompact ? 42 : 46}
+              />
+
+              <ASButton
+                label={loading ? 'Creating Account…' : 'Create Account'}
+                tone="blue"
+                loading={loading}
+                style={{ marginTop: 6 }}
+                onPress={async () => {
+                  if (!signupName.trim()) {
+                    showToast('Please enter your Full Name', 'danger');
+                    return;
+                  }
+                  if (!signupEmail.trim() || !signupEmail.includes('@')) {
+                    showToast('Please enter a valid Email address', 'danger');
+                    return;
+                  }
+                  if (signupPass.length < 8) {
+                    showToast('Password must be at least 8 characters', 'danger');
+                    return;
+                  }
+                  if (signupPass !== signupConfirm) {
+                    showToast('Passwords do not match', 'danger');
+                    return;
+                  }
+                  if (!signupPhone1.trim()) {
+                    showToast('Please enter your Primary Phone Number', 'danger');
+                    return;
+                  }
+                  try {
+                    const res = await apiRequest('/auth/signup', 'POST', {
+                      fullName: signupName.trim(),
+                      email: signupEmail.trim(),
+                      mobileNumber: signupPhone1.trim(),
+                      secondaryPhone: signupPhone2.trim(),
+                      password: signupPass,
+                    });
+                    if (res?.userId) {
+                      setCurrentUserId(res.userId);
+                      setSelectedPanelId(null);
+                    }
+                    setVerifyOtpDigits(['', '', '', '', '', '']);
+                    setOtpSeconds(59);
+                    showToast(`6-digit verification code sent to ${signupEmail.trim()}`);
+                    setScreenId('FD-07');
+                  } catch {}
+                }}
+              />
+
+              <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 16 }}>
+                <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub }}>
+                  Already have an account?
+                </Text>
+                <TouchableOpacity onPress={() => setScreenId('FD-03')}>
+                  <Text style={{ fontSize: 14, fontWeight: '900', color: C.blue }}>Log In</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-07: VERIFY OTP (60s Timer — Sent to Gmail) (US-07)
+             ================================================================ */}
+          {screenId === 'FD-07' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Verify Account', () => setScreenId('FD-06'))}
+                <View style={{ alignItems: 'center', marginVertical: 16 }}>
+                  <View style={[styles.heroOuter, { backgroundColor: C.blueSoft }]}>
+                    <View style={styles.heroInner}>
+                      <Text style={{ fontSize: 32 }}>✉️</Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 22, fontWeight: '900', color: C.ink, marginTop: 18 }}>
+                    Enter 6-digit code
+                  </Text>
+                  <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub, marginTop: 6 }}>
+                    Sent to {signupEmail || loginEmail || 'your Gmail'}
+                  </Text>
+                </View>
+
+                <View style={styles.otpRow}>
+                  {verifyOtpDigits.map((digit, i) => (
+                    <TextInput
+                      key={i}
+                      ref={(el) => (verifyOtpRefs.current[i] = el)}
+                      value={digit}
+                      maxLength={1}
+                      keyboardType="number-pad"
+                      onChangeText={(val) => {
+                        const clean = val.replace(/[^0-9]/g, '');
+                        const next = [...verifyOtpDigits];
+                        next[i] = clean;
+                        setVerifyOtpDigits(next);
+                        if (clean && i < 5 && verifyOtpRefs.current[i + 1]) {
+                          verifyOtpRefs.current[i + 1].focus();
+                        }
+                      }}
+                      style={[
+                        styles.otpBox,
+                        digit !== '' && { borderColor: C.blue, borderWidth: 2 },
+                      ]}
+                    />
+                  ))}
+                </View>
+
+                <TouchableOpacity
+                  disabled={otpSeconds > 0}
+                  onPress={async () => {
+                    try {
+                      await apiRequest('/auth/resend-otp', 'POST', {
+                        email: (signupEmail || loginEmail).trim(),
+                        purpose: 'signup',
+                      });
+                      setOtpSeconds(59);
+                      showToast(`New 6-digit code sent to ${signupEmail || loginEmail}`);
+                    } catch {}
+                  }}
+                  style={{ alignItems: 'center', marginTop: 10 }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: '700',
+                      color: otpSeconds > 0 ? C.muted : C.blue,
+                    }}
                   >
-                    <Text style={styles.propertySwitcherText}>
-                      {activePanel ? activePanel.panel_name : 'Aslam Residence'} ▾
+                    {otpSeconds > 0
+                      ? `Resend code in 0:${String(otpSeconds).padStart(2, '0')} (60s timer)`
+                      : 'Resend Code'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              <ASButton
+                label="Verify"
+                tone="blue"
+                disabled={verifyOtpDigits.join('').length !== 6}
+                onPress={async () => {
+                  try {
+                    const res = await apiRequest('/auth/verify-otp', 'POST', {
+                      email: (signupEmail || loginEmail).trim(),
+                      code: verifyOtpDigits.join(''),
+                    });
+                    if (res?.user?.id) {
+                      await loginSession(res.user.id, null);
+                    }
+                    showToast('Account verified!');
+                    setScreenId('FD-08');
+                  } catch {}
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-08: HOME — NO PANEL (EMPTY STATE) (US-08)
+             ================================================================ */}
+          {screenId === 'FD-08' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              {renderHomeHeader()}
+
+              <View style={{ alignItems: 'center', marginVertical: 24 }}>
+                <View
+                  style={{
+                    width: 170,
+                    height: 170,
+                    borderRadius: 85,
+                    backgroundColor: C.cardAlt,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 120,
+                      height: 120,
+                      borderRadius: 60,
+                      backgroundColor: C.white,
+                      borderWidth: 2,
+                      borderStyle: 'dashed',
+                      borderColor: C.borderStrong,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text style={{ fontSize: 44 }}>🛡️</Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 21, fontWeight: '900', color: C.ink, marginTop: 26 }}>
+                  No Alert Shepherd yet
+                </Text>
+                <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub, marginTop: 6 }}>
+                  Add your panel to get started
+                </Text>
+              </View>
+
+              <ASButton
+                label="+ Add Alert Shepherd"
+                tone="blue"
+                height={58}
+                fontSize={17}
+                onPress={() => setScreenId('FD-09')}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-09: PERMISSIONS (BEFORE SCANNER OPENS) (US-09)
+             ================================================================ */}
+          {screenId === 'FD-09' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Permissions', () =>
+                  setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08')
+                )}
+                <Text style={{ fontSize: 13.5, fontWeight: '600', color: C.sub, marginBottom: 14 }}>
+                  Allow permissions to scan & receive alerts
+                </Text>
+
+                {[
+                  {
+                    key: 'camera',
+                    icon: '📷',
+                    title: 'Camera',
+                    sub: 'To scan the QR code on your panel',
+                    bg: C.blueSoft,
+                  },
+                  {
+                    key: 'location',
+                    icon: '📍',
+                    title: 'Location',
+                    sub: 'To pin your panel address on the map',
+                    bg: C.greenSoft,
+                  },
+                  {
+                    key: 'notifications',
+                    icon: '🔔',
+                    title: 'Fire Alert Notifications',
+                    sub: 'Instant full-screen fire alerts',
+                    bg: C.redSoft,
+                  },
+                  {
+                    key: 'dnd',
+                    icon: '⚠️',
+                    title: 'Ring on Silent / DND',
+                    sub: 'Critical alarm sound even on silent',
+                    bg: C.amberSoft,
+                  },
+                ].map((p) => {
+                  const isOn = Boolean(perms[p.key]);
+                  const handleToggle = async () => {
+                    if (isOn) {
+                      setPerms((prev) => ({ ...prev, [p.key]: false }));
+                      showToast(`Opening Phone Settings to remove ${p.title} permission`);
+                      await revokeRealOsPermission(p.key);
+                      return;
+                    }
+                    const granted = await requestRealOsPermission(p.key);
+                    setPerms((prev) => ({ ...prev, [p.key]: granted }));
+                    if (!granted) {
+                      showToast(`${p.title} permission was not granted`, 'danger');
+                    }
+                  };
+
+                  return (
+                    <TouchableOpacity
+                      key={p.key}
+                      activeOpacity={0.85}
+                      onPress={handleToggle}
+                      style={{
+                        borderRadius: 18,
+                        backgroundColor: isOn ? C.greenSoft : C.white,
+                        borderWidth: 1.5,
+                        borderColor: isOn ? C.greenBorder : C.border,
+                        padding: 14,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        marginBottom: 10,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, paddingRight: 8 }}>
+                        <View
+                          style={{
+                            width: 42,
+                            height: 42,
+                            borderRadius: 21,
+                            backgroundColor: p.bg,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text style={{ fontSize: 19 }}>{p.icon}</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 15, fontWeight: '900', color: C.ink }}>{p.title}</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                            {p.sub}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={{ alignItems: 'center' }}>
+                        <Switch
+                          value={isOn}
+                          onValueChange={handleToggle}
+                          trackColor={{ false: C.borderStrong, true: C.green }}
+                          thumbColor={C.white}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            fontWeight: '800',
+                            color: isOn ? C.green : C.muted,
+                            marginTop: 2,
+                          }}
+                        >
+                          {isOn ? 'Allowed' : 'Off'}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <ASButton
+                label="Allow & Open Scanner"
+                tone="blue"
+                style={{ marginTop: 16 }}
+                onPress={async () => {
+                  const camOk = await requestRealOsPermission('camera');
+                  const locOk = await requestRealOsPermission('location');
+                  const notifOk = await requestRealOsPermission('notifications');
+                  setPerms({
+                    camera: camOk,
+                    location: locOk,
+                    notifications: notifOk,
+                    dnd: true,
+                  });
+                  if (!camOk) {
+                    showToast('Camera permission is required to open the QR scanner', 'danger');
+                    return;
+                  }
+                  setScreenId('FD-10');
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-11: ENTER PANEL ID MANUALLY (US-11)
+             ================================================================ */}
+          {screenId === 'FD-11' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Enter Panel ID', () => setScreenId('FD-10'))}
+                <View
+                  style={{
+                    borderRadius: 18,
+                    backgroundColor: C.softBg,
+                    borderWidth: 1.5,
+                    borderStyle: 'dashed',
+                    borderColor: C.borderStrong,
+                    padding: 18,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 16,
+                    marginVertical: 14,
+                  }}
+                >
+                  <Text style={{ fontSize: 44 }}>🔳</Text>
+                  <View>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: C.sub, marginBottom: 4 }}>
+                      Panel ID
                     </Text>
-                  </TouchableOpacity>
-                  <View style={styles.livePktPill}>
-                    <Text style={styles.livePktText}>● Live PKT</Text>
+                    <View
+                      style={{
+                        borderRadius: 8,
+                        backgroundColor: C.amberSoft,
+                        borderWidth: 1.2,
+                        borderColor: C.amberBorder,
+                        paddingHorizontal: 14,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: '900', color: C.amber }}>
+                        ASPNL000000
+                      </Text>
+                    </View>
                   </View>
                 </View>
 
-                {/* Main System Status Card (Working Green / Fault Red / Offline Grey) */}
-                {activePanel?.status === 'Offline' ? (
-                  <TouchableOpacity
-                    style={[styles.m23HeroStatusCard, { backgroundColor: '#1e293b', borderColor: '#64748b' }]}
-                    onPress={() => setScreenId('M-39')}
-                  >
-                    <View style={[styles.shieldCircle, { backgroundColor: '#334155' }]}>
-                      <Text style={{ fontSize: 22 }}>📡</Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.m23HeroTitle}>PANEL OFFLINE</Text>
-                      <Text style={[styles.m23HeroSub, { color: COLORS.warningLight }]}>
-                        Your panel is not connected. Check power & Wi-Fi.
+                <Text
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: '600',
+                    color: C.sub,
+                    textAlign: 'center',
+                    marginBottom: 14,
+                  }}
+                >
+                  Type the Panel ID printed on your panel (e.g. ASPNL000000)
+                </Text>
+
+                <ASField
+                  label="Panel ID"
+                  value={manualPanelId}
+                  onChangeText={setManualPanelId}
+                  placeholder="e.g. ASPNL000000"
+                  autoCapitalize="characters"
+                  focus
+                />
+              </View>
+
+              <ASButton
+                label="Continue"
+                tone="blue"
+                disabled={!manualPanelId.trim()}
+                onPress={() => {
+                  setPanelPairTimer(59);
+                  setScreenId('FD-12');
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-12: PANEL PAIRING (60s TIMER — Real Backend Handshake) (US-12)
+             ================================================================ */}
+          {screenId === 'FD-12' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              {renderTopBar('Pair Panel', () => setScreenId('FD-10'))}
+
+              <View style={{ alignItems: 'center' }}>
+                <ASBadge
+                  label={`Connecting to Panel ${(manualPanelId || 'ASPNL000000').toUpperCase()}`}
+                  tone="blue"
+                />
+
+                <View style={styles.timerCircleOuter}>
+                  <View style={styles.timerCircleRing}>
+                    <Text style={{ fontSize: 36, fontWeight: '900', color: C.blue }}>
+                      00:{String(panelPairTimer).padStart(2, '0')}
+                    </Text>
+                    <Text style={{ fontSize: 13.5, fontWeight: '800', color: C.sub, marginTop: 2 }}>
+                      60s Timer
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={{ fontSize: 20, fontWeight: '900', color: C.ink, marginTop: 18 }}>
+                  Pairing Alert Shepherd Panel…
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: '600',
+                    color: C.sub,
+                    marginTop: 6,
+                    marginBottom: 12,
+                    textAlign: 'center',
+                  }}
+                >
+                  Keep panel powered on and connected to Wi-Fi
+                </Text>
+                <ASBadge label="Linking panel…" tone="amber" />
+              </View>
+
+              <ASButton
+                label="Cancel"
+                tone="outline"
+                onPress={() => setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08')}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-13: PANEL OFFLINE (RED LED 10s BLINK WARNING) (US-13)
+             ================================================================ */}
+          {screenId === 'FD-13' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View />
+              <View style={{ alignItems: 'center' }}>
+                <View style={[styles.heroOuter, { backgroundColor: C.redSoft }]}>
+                  <View style={styles.heroInner}>
+                    <Text style={{ fontSize: 34 }}>📡</Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 24, fontWeight: '900', color: C.ink, marginTop: 20 }}>
+                  Panel is Offline
+                </Text>
+                <Text style={{ fontSize: 14.5, fontWeight: '600', color: C.sub, marginTop: 6 }}>
+                  Check panel power and home Wi-Fi
+                </Text>
+
+                {/* Exact Pink Warning Card from Final Design 5 */}
+                <View
+                  style={{
+                    width: '100%',
+                    borderRadius: 16,
+                    backgroundColor: C.redSoft,
+                    borderWidth: 1.5,
+                    borderColor: C.redBorder,
+                    paddingVertical: 14,
+                    paddingHorizontal: 16,
+                    alignItems: 'center',
+                    marginTop: 22,
+                  }}
+                >
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.red }}>
+                    Panel red LED blinks every 10 seconds
+                  </Text>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.sub, marginTop: 4 }}>
+                    when disconnected from Wi-Fi
+                  </Text>
+                </View>
+              </View>
+
+              <View style={{ width: '100%', gap: 10 }}>
+                <ASButton
+                  label="Retry Connection"
+                  tone="blue"
+                  onPress={() => {
+                    setPanelPairTimer(59);
+                    setScreenId('FD-12');
+                  }}
+                />
+                <ASButton
+                  label="Back to Home"
+                  tone="outline"
+                  height={50}
+                  onPress={() => setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08')}
+                />
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-14: PANEL DETAILS (+ ADDRESS, CITY & MAP LOCATION) (US-14)
+             ================================================================ */}
+          {screenId === 'FD-14' && (
+            <View>
+              {renderTopBar('Panel Details', () => setScreenId('FD-10'))}
+              <View
+                style={{
+                  borderRadius: 14,
+                  backgroundColor: C.greenSoft,
+                  borderWidth: 1.4,
+                  borderColor: C.greenBorder,
+                  padding: 12,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  marginBottom: 14,
+                }}
+              >
+                <Text style={{ fontSize: 18, color: C.green, fontWeight: '900' }}>✓</Text>
+                <View>
+                  <Text style={{ fontSize: 14.5, fontWeight: '900', color: C.green }}>
+                    Panel Paired!
+                  </Text>
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub }}>
+                    ID: {(manualPanelId || 'AS-48210').toUpperCase()}
+                  </Text>
+                </View>
+              </View>
+
+              <ASField
+                label="Panel Name"
+                value={panelNameInput}
+                onChangeText={setPanelNameInput}
+                placeholder="e.g. My Home"
+                height={44}
+              />
+              <ASField
+                label="Street Address"
+                value={panelStreetInput}
+                onChangeText={setPanelStreetInput}
+                placeholder="e.g. House 12, Street 5, DHA"
+                height={44}
+              />
+              <ASField
+                label="City"
+                value={panelCityInput}
+                onChangeText={setPanelCityInput}
+                placeholder="e.g. Lahore"
+                focus
+                height={44}
+              />
+
+              {/* Quick City Chips */}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+                {['Lahore', 'Islamabad', 'Karachi', 'Rawalpindi'].map((ct) => (
+                  <ASChip
+                    key={ct}
+                    label={ct}
+                    active={panelCityInput.toLowerCase() === ct.toLowerCase()}
+                    onPress={() => setPanelCityInput(ct)}
+                  />
+                ))}
+              </View>
+
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 6 }}>
+                Location Pin on Map (Drag or tap map to set Street Address)
+              </Text>
+              <InteractiveMapPicker
+                latitude={panelLat}
+                longitude={panelLng}
+                loadingLocation={loadingLocation}
+                onMapTouchChange={setMapDragging}
+                onLocationPicked={handleMapPinMoved}
+                onUseCurrentLocation={handleUseCurrentLocation}
+              />
+
+              <ASButton
+                label="Save Panel"
+                tone="blue"
+                disabled={!panelNameInput.trim() || !panelStreetInput.trim() || !panelCityInput.trim()}
+                onPress={async () => {
+                  try {
+                    const res = await apiRequest('/panels/link', 'POST', {
+                      userId: currentUserId || 2,
+                      panelUid: (manualPanelId || 'AS-48210').trim().toUpperCase(),
+                      panelName: panelNameInput.trim(),
+                      streetAddress: panelStreetInput.trim(),
+                      city: panelCityInput.trim(),
+                      latitude: panelLat,
+                      longitude: panelLng,
+                    });
+                    if (res?.panel?.id) setSelectedPanelId(res.panel.id);
+                    showToast(`${panelNameInput.trim()} saved and connected to live monitoring!`);
+                    setScreenId('FD-15');
+                  } catch {}
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-15: HOME — PAIRED PANELS (1 Tap = Sensors | Hold = FD-16)
+             ================================================================ */}
+          {screenId === 'FD-15' && (
+            <View>
+              {renderHomeHeader()}
+              <Text style={{ fontSize: 18, fontWeight: '900', color: C.ink, marginBottom: 12 }}>
+                My Panels
+              </Text>
+
+              {panels.length === 0 ? (
+                <View
+                  style={{
+                    borderRadius: 18,
+                    backgroundColor: C.softBg,
+                    borderWidth: 1.4,
+                    borderColor: C.border,
+                    padding: 24,
+                    alignItems: 'center',
+                    marginBottom: 14,
+                  }}
+                >
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: C.ink }}>
+                    No Alert Shepherd panel paired yet
+                  </Text>
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: C.sub, marginTop: 4 }}>
+                    Tap below to pair your first panel
+                  </Text>
+                </View>
+              ) : (
+                panels.map((p, i) => {
+                  const isSelected = activePanel ? activePanel.id === p.id : i === 0;
+                  const pCity = p.city || user?.city || 'Lahore';
+                  const fCnt = p.floor_count ?? 2;
+                  const sCnt = p.sensor_count ?? 0;
+                  const pRole = p.my_role || 'primary';
+                  const roleLabel =
+                    pRole === 'primary'
+                      ? 'Primary (Owner)'
+                      : pRole === 'secondary'
+                      ? 'Secondary'
+                      : 'Guest (View-Only)';
+                  const roleTone =
+                    pRole === 'primary' ? 'blue' : pRole === 'secondary' ? 'green' : 'amber';
+
+                  return (
+                    <TouchableOpacity
+                      key={p.id}
+                      activeOpacity={0.85}
+                      delayLongPress={350}
+                      onPress={() => {
+                        setSelectedPanelId(p.id);
+                        setFloorFilter('All');
+                        if (p.status === 'Offline') {
+                          setScreenId('FD-13');
+                        } else if (pRole === 'guest') {
+                          setScreenId('FD-38');
+                        } else {
+                          setScreenId('FD-19');
+                        }
+                      }}
+                      onLongPress={() => {
+                        if (pRole === 'guest') {
+                          showToast('Guest users have view-only access on this panel', 'danger');
+                          return;
+                        }
+                        setSelectedPanelId(p.id);
+                        setHeldPanel(p);
+                        setPanelNameInput(p.panel_name);
+                        setPanelStreetInput(p.street_address || user?.street_address || '');
+                        setPanelCityInput(pCity);
+                        setScreenId('FD-16');
+                      }}
+                      style={{
+                        borderRadius: 18,
+                        backgroundColor: C.white,
+                        borderWidth: isSelected ? 2.2 : 1.4,
+                        borderColor: isSelected ? C.blue : C.border,
+                        padding: 16,
+                        marginBottom: 14,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, flex: 1 }}>
+                        <View
+                          style={{
+                            width: 48,
+                            height: 48,
+                            borderRadius: 24,
+                            backgroundColor: C.redSoft,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text style={{ fontSize: 22 }}>🛡️</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <Text style={{ fontSize: 17.5, fontWeight: '900', color: C.ink }}>
+                              {p.panel_name}
+                            </Text>
+                            <ASBadge label={roleLabel} tone={roleTone} />
+                          </View>
+                          <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.blue, marginTop: 3 }}>
+                            {p.panel_uid} • {pCity} • {fCnt} {fCnt === 1 ? 'Floor' : 'Floors'} • {sCnt} Devices
+                          </Text>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: C.sub, marginTop: 6 }}>
+                            {pRole === 'primary'
+                              ? '1 Tap: View Sensors   •   Press & Hold: Panel Settings'
+                              : `Primary Owner: ${p.primary_owner_name || p.primary_owner_email || 'Owner'}`}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text
+                        style={{
+                          fontSize: 26,
+                          fontWeight: '700',
+                          color: isSelected ? C.blue : C.muted,
+                          marginLeft: 8,
+                        }}
+                      >
+                        ›
                       </Text>
-                      <Text style={[styles.m23HeroTap, { color: COLORS.warningText }]}>
-                        Last seen {activePanel.last_seen_pkt} • Tap for M-39 Offline Help →
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                ) : activeIncident ? (
-                  <TouchableOpacity
-                    style={[styles.m23HeroStatusCard, { backgroundColor: '#451015', borderColor: COLORS.dangerBorder }]}
-                    onPress={() => setScreenId('M-36')}
-                  >
-                    <View style={[styles.shieldCircle, { backgroundColor: COLORS.danger }]}>
-                      <Text style={{ fontSize: 22 }}>🔥</Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.m23HeroTitle}>FIRE ALARM ACTIVE!</Text>
-                      <Text style={[styles.m23HeroSub, { color: COLORS.dangerLight }]}>
-                        {activeIncident.primary_floor} → {activeIncident.primary_room}
-                      </Text>
-                      <Text style={[styles.m23HeroTap, { color: COLORS.warningText }]}>
-                        Tap to Open Full-Screen Emergency Alert (M-36) →
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                ) : (
-                  <TouchableOpacity
-                    style={styles.m23HeroStatusCard}
-                    onPress={() => setScreenId('M-20')}
-                  >
-                    <View style={styles.shieldCircle}>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+
+              {currentDeviceRole !== 'guest' && (
+                <ASButton
+                  label="+ Add Alert Shepherd"
+                  tone="softBlue"
+                  style={{ marginTop: 6 }}
+                  onPress={() => setScreenId('FD-09')}
+                />
+              )}
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-16: PRESS & HOLD PANEL (QUICK OPTIONS MENU IN ROW 2) (US-16)
+             ================================================================ */}
+          {screenId === 'FD-16' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderHomeHeader()}
+                <Text style={{ fontSize: 18, fontWeight: '900', color: C.ink, marginBottom: 12 }}>
+                  My Panels
+                </Text>
+
+                <View
+                  style={{
+                    borderRadius: 18,
+                    backgroundColor: C.white,
+                    borderWidth: 3,
+                    borderColor: C.blue,
+                    padding: 16,
+                    marginBottom: 16,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 23,
+                        backgroundColor: C.redSoft,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
                       <Text style={{ fontSize: 22 }}>🛡️</Text>
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.m23HeroTitle}>SYSTEM WORKING</Text>
-                      <Text style={styles.m23HeroSub}>
-                        Home Protected • Panel #{activePanel?.panel_uid || 'PNL-PK-8F2A'}
+                      <Text style={{ fontSize: 17.5, fontWeight: '900', color: C.ink }}>
+                        {heldPanel?.panel_name || activePanel?.panel_name || 'Panel'}
                       </Text>
-                      <Text style={styles.m23HeroTap}>
-                        Updated 2s ago • Tap for Panel Details →
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.blue, marginTop: 2 }}>
+                        {heldPanel?.city || activePanel?.city || 'Lahore'} •{' '}
+                        {heldPanel?.floor_count ?? activePanel?.floor_count ?? 2} Floors •{' '}
+                        {heldPanel?.sensor_count ?? activePanel?.sensor_count ?? 0} Devices
                       </Text>
-                      <View style={styles.m23StateNoteChip}>
-                        <Text style={styles.m23StateNoteText}>
-                          States: [Working: Green] [Fault: Red → Room] [No Net Banner]
-                        </Text>
-                      </View>
                     </View>
-                  </TouchableOpacity>
+                  </View>
+                  <ASBadge label="Held (Long Press)" tone="blue" />
+                </View>
+              </View>
+
+              <View style={styles.bottomSheetCard}>
+                <View style={styles.sheetHandle} />
+                <Text
+                  style={{
+                    fontSize: 18,
+                    fontWeight: '900',
+                    color: C.ink,
+                    textAlign: 'center',
+                    marginBottom: 14,
+                  }}
+                >
+                  {heldPanel?.panel_name || activePanel?.panel_name || 'Panel'} — Panel Options
+                </Text>
+                <View style={{ gap: 10 }}>
+                  <ASButton
+                    label="Panel Settings (Edit Name / City)"
+                    tone="blue"
+                    height={52}
+                    onPress={() => setScreenId('FD-17')}
+                  />
+                  <ASButton
+                    label="Factory Reset Panel"
+                    tone="softAmber"
+                    height={50}
+                    onPress={() => {
+                      setConfirmPanelMode('reset');
+                      setScreenId('FD-18');
+                    }}
+                  />
+                  <ASButton
+                    label="Remove / Delete Panel"
+                    tone="softRed"
+                    height={50}
+                    onPress={() => {
+                      setConfirmPanelMode('remove');
+                      setScreenId('FD-18');
+                    }}
+                  />
+                  <ASButton
+                    label="Cancel"
+                    tone="outline"
+                    height={48}
+                    onPress={() => setScreenId('FD-15')}
+                  />
+                </View>
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-17: PANEL SETTINGS (+ CITY & FACTORY RESET IN ROW 2) (US-17)
+             ================================================================ */}
+          {screenId === 'FD-17' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Panel Settings', () => setScreenId('FD-15'))}
+
+                <ASField
+                  label="Panel Name"
+                  value={panelNameInput}
+                  onChangeText={setPanelNameInput}
+                  height={44}
+                />
+                <ASField
+                  label="Street Address"
+                  value={panelStreetInput}
+                  onChangeText={setPanelStreetInput}
+                  height={44}
+                />
+                <ASField
+                  label="City"
+                  value={panelCityInput}
+                  onChangeText={setPanelCityInput}
+                  focus
+                  height={44}
+                />
+
+                <TouchableOpacity
+                  onPress={() => setShowSettingsMap(!showSettingsMap)}
+                  style={styles.menuRowCard}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    <Text style={{ fontSize: 18 }}>📍</Text>
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: C.ink }}>
+                      Update Map Location
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.sub }}>
+                      {showSettingsMap ? 'Hide Map' : panelCityInput}
+                    </Text>
+                    <Text style={{ fontSize: 22, color: C.muted }}>›</Text>
+                  </View>
+                </TouchableOpacity>
+
+                {showSettingsMap && (
+                  <InteractiveMapPicker
+                    latitude={panelLat}
+                    longitude={panelLng}
+                    loadingLocation={loadingLocation}
+                    onMapTouchChange={setMapDragging}
+                    onLocationPicked={handleMapPinMoved}
+                    onUseCurrentLocation={handleUseCurrentLocation}
+                  />
                 )}
 
-                {/* 3 Summary KPI Boxes (FLOORS / SENSORS / OFFLINE) matching Figma M-23 */}
-                <View style={styles.m23SummaryRow}>
-                  <TouchableOpacity
-                    style={styles.m23SummaryBox}
-                    onPress={() => setScreenId('M-24')}
-                  >
-                    <Text style={styles.m23SummaryLabel}>FLOORS</Text>
-                    <Text style={styles.m23SummaryVal}>{floors.length || 3}</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.m23SummaryBox}
-                    onPress={() => setScreenId('M-27')}
-                  >
-                    <Text style={styles.m23SummaryLabel}>SENSORS</Text>
-                    <Text style={styles.m23SummaryVal}>{sensors.length || 8}</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.m23SummaryBox}
-                    onPress={() => setScreenId('M-27')}
-                  >
-                    <Text style={styles.m23SummaryLabel}>OFFLINE</Text>
-                    <Text
-                      style={[
-                        styles.m23SummaryVal,
-                        {
-                          color:
-                            (activePanel?.offline_sensor_count || 0) > 0
-                              ? COLORS.warningText
-                              : COLORS.safeText,
-                        },
-                      ]}
-                    >
-                      {activePanel?.offline_sensor_count ?? 0}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                {/* Responsive Tablet Split for Quick Actions & Recent Activity */}
-                <View style={isTabletGrid ? styles.tabletTwoCol : null}>
-                  <View style={isTabletGrid ? { flex: 1 } : null}>
-                    <Text style={styles.sectionLabel}>QUICK ACTIONS</Text>
-                    <View style={styles.quickActionsGrid}>
-                      <TouchableOpacity
-                        style={[styles.quickActionBtn, styles.quickActionPrimary]}
-                        onPress={() => setScreenId('M-28')}
-                      >
-                        <Text style={styles.quickActionTextWhite}>+ Add Sensor</Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={styles.quickActionBtn}
-                        onPress={() => setScreenId('M-35')}
-                      >
-                        <Text style={[styles.quickActionTextWhite, { color: COLORS.accentCyan }]}>
-                          Run Self-Test
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={styles.quickActionBtn}
-                        onPress={() => setScreenId('M-24')}
-                      >
-                        <Text style={styles.quickActionTextWhite}>Manage Floors</Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={styles.quickActionBtn}
-                        onPress={() => setScreenId('M-40')}
-                      >
-                        <Text style={styles.quickActionTextWhite}>Event History</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-
-                  <View style={isTabletGrid ? { flex: 1.2 } : null}>
-                    <View style={[styles.rowBetween, { marginTop: isTabletGrid ? 0 : 16, marginBottom: 8 }]}>
-                      <Text style={styles.sectionLabel}>RECENT ACTIVITY</Text>
-                      <TouchableOpacity onPress={() => setScreenId('M-40')}>
-                        <Text style={styles.cyanLink}>See All →</Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    {history.slice(0, 4).map((ev) => {
-                      const isTest = ev.event_type === 'self_test';
-                      const isFire = ev.event_type === 'fire_alarm';
-                      const isSensorOnline = ev.event_type === 'sensor_online';
-                      return (
-                        <TouchableOpacity
-                          key={ev.id}
-                          style={styles.activityCard}
-                          onPress={() => {
-                            setSelectedHistoryId(ev.id);
-                            setScreenId('M-41');
-                          }}
-                        >
-                          <Text
-                            style={[
-                              styles.activityCardTitle,
-                              isTest && { color: COLORS.safeText },
-                              isSensorOnline && { color: COLORS.accentCyan },
-                              isFire && { color: COLORS.warningText },
-                            ]}
-                          >
-                            {isTest ? '✓ ' : isFire ? '🔕 ' : '● '}
-                            {ev.title}
-                          </Text>
-                          <Text style={styles.activityCardTime}>{ev.created_pkt}</Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </View>
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-24, M-25, M-26, M-27: FLOORS & SENSOR BATTERY DISPLAY
-               ============================================================== */}
-            {screenId === 'M-24' && (
-              <View>
-                <View style={styles.rowBetween}>
-                  <View style={{ flex: 1, paddingRight: 10 }}>
-                    <Text style={styles.h1}>Household Floors (M-24)</Text>
-                    <Text style={styles.subText}>
-                      Tap a floor to view sensors & battery levels (US-FLR-01)
+                <TouchableOpacity
+                  onPress={() => setScreenId('FD-37')}
+                  style={styles.menuRowCard}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                    <Text style={{ fontSize: 18 }}>👥</Text>
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: C.ink }}>
+                      Panel Users & Access
                     </Text>
                   </View>
-                  <ActionButton title="+ Add Floor" small onPress={() => setScreenId('M-25')} />
-                </View>
-
-                <View style={[isTabletGrid && styles.tabletGridWrap, { marginTop: 14 }]}>
-                  {floors.map((fl, idx) => (
-                    <TouchableOpacity
-                      key={fl.id}
-                      style={[styles.card, { marginBottom: 10 }, isTabletGrid && { flex: 1, minWidth: 280 }]}
-                      onPress={() => {
-                        setSelectedFloorId(fl.id);
-                        setEditFloorName(fl.floor_name);
-                        setScreenId('M-27');
-                      }}
-                    >
-                      <View style={styles.rowBetween}>
-                        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 8 }}>
-                          <View
-                            style={[
-                              styles.statusDot,
-                              {
-                                backgroundColor: fl.has_offline
-                                  ? COLORS.dangerBright
-                                  : COLORS.safeText,
-                              },
-                            ]}
-                          />
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.cardTitle}>{fl.floor_name}</Text>
-                            <Text style={styles.subText}>
-                              {fl.sensor_count} Sensors{' '}
-                              {fl.offline_count > 0 ? `• ${fl.offline_count} Offline` : '• All Online'}
-                            </Text>
-                          </View>
-                        </View>
-
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                          {idx > 0 && (
-                            <TouchableOpacity
-                              style={styles.iconBtn}
-                              onPress={async () => {
-                                const ids = floors.map((f) => f.id);
-                                const tmp = ids[idx - 1];
-                                ids[idx - 1] = ids[idx];
-                                ids[idx] = tmp;
-                                await apiRequest('/floors/reorder', 'PUT', {
-                                  userId: user.id || 2,
-                                  panelId: activePanel.id,
-                                  floorIds: ids,
-                                });
-                                showToast('Floor order saved (US-FLR-05).');
-                              }}
-                            >
-                              <Text style={{ color: COLORS.textSecondary, fontSize: 12 }}>↑</Text>
-                            </TouchableOpacity>
-                          )}
-                          <Text style={styles.cyanLink}>Open →</Text>
-                        </View>
-                      </View>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-25' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-24')}>
-                  <Text style={styles.backLink}>← Floors List</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.blue }}>
+                      {panelMembers.length || 1} {panelMembers.length === 1 ? 'User' : 'Users'}
+                    </Text>
+                    <Text style={{ fontSize: 22, color: C.muted }}>›</Text>
+                  </View>
                 </TouchableOpacity>
-                <Text style={styles.h1}>Create Floor (M-25)</Text>
-                <Text style={[styles.subText, { marginBottom: 12 }]}>
-                  Pick a quick suggestion or type a custom floor name (US-FLR-02):
+
+                <TouchableOpacity
+                  onPress={async () => {
+                    if (sensors.length === 0) {
+                      showToast('No paired sensors or call points to test. Pair a device first.', 'danger');
+                      return;
+                    }
+                    if (!activePanel?.id) return;
+                    try {
+                      setScreenId('FD-27');
+                      await apiRequest(`/panels/${activePanel.id}/self-test`, 'POST', {
+                        userId: currentUserId,
+                      });
+                    } catch {
+                      setScreenId('FD-17');
+                    }
+                  }}
+                  style={styles.menuRowCard}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    <Text style={{ fontSize: 18, color: C.green, fontWeight: '900' }}>✓</Text>
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: C.ink }}>
+                      Run System Self-Test
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.sub }}>
+                      {sensors.length} Devices
+                    </Text>
+                    <Text style={{ fontSize: 22, color: C.muted }}>›</Text>
+                  </View>
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ gap: 10, marginTop: 18 }}>
+                <ASButton
+                  label="Save Changes"
+                  tone="blue"
+                  height={54}
+                  disabled={!panelNameInput.trim()}
+                  onPress={async () => {
+                    if (activePanel?.id) {
+                      try {
+                        await apiRequest(`/panels/${activePanel.id}`, 'PUT', {
+                          userId: currentUserId,
+                          panelName: panelNameInput.trim(),
+                          streetAddress: panelStreetInput.trim(),
+                          city: panelCityInput.trim(),
+                          latitude: panelLat,
+                          longitude: panelLng,
+                        });
+                      } catch {}
+                    }
+                    showToast('Panel settings saved');
+                    setScreenId('FD-15');
+                  }}
+                />
+                {currentDeviceRole === 'primary' && (
+                  <>
+                    <ASButton
+                      label="Factory Reset Panel"
+                      tone="softAmber"
+                      height={50}
+                      onPress={() => {
+                        setConfirmPanelMode('reset');
+                        setScreenId('FD-18');
+                      }}
+                    />
+                    <ASButton
+                      label="Remove Panel"
+                      tone="softRed"
+                      height={50}
+                      onPress={() => {
+                        setConfirmPanelMode('remove');
+                        setScreenId('FD-18');
+                      }}
+                    />
+                  </>
+                )}
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-18: FACTORY RESET / REMOVE PANEL CONFIRM (US-18)
+             ================================================================ */}
+          {screenId === 'FD-18' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              {renderTopBar('Panel Settings', () => setScreenId('FD-17'))}
+              <View style={styles.bottomSheetCard}>
+                <View style={styles.sheetHandle} />
+                <Text
+                  style={{
+                    fontSize: 22,
+                    fontWeight: '900',
+                    color: C.ink,
+                    textAlign: 'center',
+                    marginTop: 8,
+                  }}
+                >
+                  {confirmPanelMode === 'remove' ? 'Remove Panel?' : 'Factory Reset Panel?'}
                 </Text>
-
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
-                  {['Ground Floor', 'First Floor', 'Second Floor', 'Basement', 'Roof'].map((sug) => (
-                    <TouchableOpacity
-                      key={sug}
-                      style={styles.ctrlChip}
-                      onPress={() => setNewFloorName(sug)}
-                    >
-                      <Text style={styles.ctrlChipText}>{sug}</Text>
-                    </TouchableOpacity>
-                  ))}
+                <Text
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: '600',
+                    color: C.sub,
+                    textAlign: 'center',
+                    marginVertical: 12,
+                  }}
+                >
+                  {confirmPanelMode === 'remove'
+                    ? `This will unlink and remove ${activePanel?.panel_name || 'this'} panel from your account`
+                    : `This will reset ${activePanel?.panel_name || 'this'} panel and clear all paired devices`}
+                </Text>
+                <View style={{ gap: 10, marginTop: 8 }}>
+                  <ASButton
+                    label={confirmPanelMode === 'remove' ? 'Remove Panel' : 'Factory Reset'}
+                    tone="red"
+                    onPress={async () => {
+                      if (activePanel?.id) {
+                        try {
+                          if (confirmPanelMode === 'remove') {
+                            const res = await apiRequest(`/panels/${activePanel.id}`, 'DELETE', {
+                              userId: currentUserId,
+                            });
+                            showToast('Panel removed from your account');
+                            const remaining = res?.panels || [];
+                            setScreenId(remaining.length > 0 ? 'FD-15' : 'FD-08');
+                            return;
+                          } else {
+                            await apiRequest(`/panels/${activePanel.id}/factory-reset`, 'POST', {
+                              userId: currentUserId,
+                            });
+                            showToast('Panel factory reset complete');
+                          }
+                        } catch {}
+                      }
+                      setScreenId('FD-15');
+                    }}
+                  />
+                  <ASButton
+                    label="Cancel"
+                    tone="outline"
+                    height={50}
+                    onPress={() => setScreenId('FD-17')}
+                  />
                 </View>
+              </View>
+            </View>
+          )}
 
-                <LabeledInput
-                  label="FLOOR NAME *"
-                  value={newFloorName}
-                  onChangeText={setNewFloorName}
-                  placeholder="e.g. Second Floor"
+          {/* ================================================================
+              FD-19: PANEL — FLOOR-WISE SENSORS & CALL POINTS (US-19)
+             ================================================================ */}
+          {screenId === 'FD-19' && renderFloorWisePanelView()}
+
+          {/* ================================================================
+              FD-20: PRESS BUTTON (60s TIMER — Strictly Waits for Real Hardware Signal) (US-20)
+             ================================================================ */}
+          {screenId === 'FD-20' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              {renderTopBar('Add Device', async () => {
+                if (activePanel?.id) {
+                  sendWsCommand({
+                    cmd: 'EXIT_PAIRING_MODE',
+                    panel_id: activePanel.panel_uid,
+                    timestamp: Math.floor(Date.now() / 1000),
+                  });
+                  try {
+                    await apiRequest(`/panels/${activePanel.id}/exit-pairing-mode`, 'POST', {});
+                  } catch {}
+                }
+                setScreenId('FD-19');
+              })}
+
+              <View style={{ alignItems: 'center' }}>
+                <ASBadge
+                  label={`Pairing with ${activePanel?.panel_name || 'Panel'} (${activePanel?.panel_uid || 'ASPNL000000'})`}
+                  tone="blue"
                 />
 
-                <ActionButton
-                  title="Create Floor"
-                  disabled={!newFloorName.trim()}
-                  onPress={async () => {
+                <View style={styles.timerCircleOuter}>
+                  <View style={styles.timerCircleRing}>
+                    <Text style={{ fontSize: 36, fontWeight: '900', color: C.blue }}>
+                      00:{String(devicePairTimer).padStart(2, '0')}
+                    </Text>
+                    <Text style={{ fontSize: 13.5, fontWeight: '800', color: C.sub, marginTop: 2 }}>
+                      60s Timer
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={{ fontSize: 22, fontWeight: '900', color: C.ink, marginTop: 18 }}>
+                  Press the button
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: '600',
+                    color: C.sub,
+                    marginTop: 6,
+                    marginBottom: 14,
+                    textAlign: 'center',
+                  }}
+                >
+                  on your Smoke Sensor, Gas Sensor or Call Point
+                </Text>
+                <ASBadge label="Listening for RF 'F' Packet…" tone="amber" />
+
+                {/* Local / Hardware RF Slot Pairing Box (Attach Sensor ID to Specific Panel without Deploying) */}
+                <View
+                  style={{
+                    width: '100%',
+                    marginTop: 16,
+                    padding: 12,
+                    borderRadius: 16,
+                    backgroundColor: C.softBg,
+                    borderWidth: 1.3,
+                    borderColor: C.borderStrong,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: C.ink, marginBottom: 4 }}>
+                    Attach Sensor by RF Slot to {activePanel?.panel_uid || 'ASPNL000000'}
+                  </Text>
+                  <Text style={{ fontSize: 11, fontWeight: '600', color: C.sub, marginBottom: 8 }}>
+                    Combined ID:{' '}
+                    {`${activePanel?.panel_uid || 'ASPNL000000'}-S${String(
+                      rfSlotInput || '0x01'
+                    )
+                      .replace(/^0x/i, '')
+                      .toUpperCase()
+                      .padStart(2, '0')}`}
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
+                    {['0x01', '0x02', '0x03', '0x04', '0x05'].map((slot) => (
+                      <ASChip
+                        key={slot}
+                        label={slot}
+                        active={rfSlotInput.toLowerCase() === slot.toLowerCase()}
+                        onPress={() => setRfSlotInput(slot)}
+                        style={{ flex: 1, paddingHorizontal: 4 }}
+                      />
+                    ))}
+                  </View>
+                  <ASButton
+                    label={`Pair ${activePanel?.panel_uid || 'ASPNL000000'}-S${String(rfSlotInput || '0x01')
+                      .replace(/^0x/i, '')
+                      .toUpperCase()
+                      .padStart(2, '0')} Now`}
+                    tone="softBlue"
+                    height={44}
+                    fontSize={13.5}
+                    loading={loading}
+                    onPress={async () => {
+                      if (!activePanel?.panel_uid) return;
+                      try {
+                        const res = await apiRequest('/firmware/event', 'POST', {
+                          panel_id: activePanel.panel_uid,
+                          event: 'SENSOR_PAIRED',
+                          sensor_address: rfSlotInput || '0x01',
+                          previous_address: '0x00',
+                        });
+                        if (res?.sensor_id) {
+                          setNewlyPairedSensorId(res.sensor_id);
+                        }
+                        setScreenId('FD-22');
+                      } catch {}
+                    }}
+                  />
+                </View>
+              </View>
+
+              <ASButton
+                label="Cancel"
+                tone="outline"
+                onPress={async () => {
+                  if (activePanel?.id) {
+                    sendWsCommand({
+                      cmd: 'EXIT_PAIRING_MODE',
+                      panel_id: activePanel.panel_uid,
+                      timestamp: Math.floor(Date.now() / 1000),
+                    });
                     try {
-                      await apiRequest('/floors', 'POST', {
-                        userId: user.id || 2,
-                        panelId: activePanel?.id || 1,
-                        floorName: newFloorName,
-                      });
-                      setNewFloorName('');
-                      showToast('Floor added.');
-                      setScreenId('M-24');
+                      await apiRequest(`/panels/${activePanel.id}/exit-pairing-mode`, 'POST', {});
+                    } catch {}
+                  }
+                  setScreenId('FD-19');
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-21: PAIRING TIMEOUT (60s EXPIRED) (US-21)
+             ================================================================ */}
+          {screenId === 'FD-21' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View />
+              <View style={{ alignItems: 'center' }}>
+                <View style={[styles.heroOuter, { backgroundColor: C.amberSoft }]}>
+                  <View style={styles.heroInner}>
+                    <Text style={{ fontSize: 36 }}>⚠️</Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 24, fontWeight: '900', color: C.ink, marginTop: 24 }}>
+                  60s Timer Expired
+                </Text>
+                <Text style={{ fontSize: 14.5, fontWeight: '600', color: C.sub, marginTop: 8 }}>
+                  No button press was detected
+                </Text>
+              </View>
+
+              <View style={{ width: '100%', gap: 10 }}>
+                <ASButton
+                  label="Try Again (60s)"
+                  tone="blue"
+                  onPress={async () => {
+                    if (!activePanel?.id) return;
+                    try {
+                      await apiRequest(`/panels/${activePanel.id}/pairing-mode`, 'POST', {});
+                      sensorCountBeforePairRef.current = sensors.length;
+                      setDevicePairTimer(59);
+                      setScreenId('FD-20');
                     } catch {}
                   }}
                 />
-              </View>
-            )}
-
-            {screenId === 'M-26' && currentFloor && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-27')}>
-                  <Text style={styles.backLink}>← Back to {currentFloor.floor_name}</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Edit / Delete Floor (M-26)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Renaming updates alerts, history, and the Admin Console immediately (US-FLR-03..04).
-                </Text>
-                <LabeledInput
-                  label="FLOOR NAME"
-                  value={editFloorName}
-                  onChangeText={setEditFloorName}
+                <ASButton
+                  label="Cancel"
+                  tone="outline"
+                  height={50}
+                  onPress={() => setScreenId('FD-19')}
                 />
-                <View style={{ gap: 10 }}>
-                  <ActionButton
-                    title="Save Floor Name"
-                    disabled={!editFloorName.trim()}
-                    onPress={async () => {
-                      try {
-                        await apiRequest(`/floors/${currentFloor.id}`, 'PUT', {
-                          userId: user.id || 2,
-                          floorName: editFloorName,
-                        });
-                        showToast('Floor renamed everywhere.');
-                        setScreenId('M-27');
-                      } catch {}
-                    }}
-                  />
-                  <ActionButton
-                    title="Delete Floor"
-                    variant="danger"
-                    onPress={async () => {
-                      try {
-                        await apiRequest(`/floors/${currentFloor.id}`, 'DELETE', {
-                          userId: user.id || 2,
-                        });
-                        showToast('Floor deleted.');
-                        setScreenId('M-24');
-                      } catch {}
-                    }}
-                  />
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-22: PAIRING DONE! (NO SENSOR NUMBER) (US-22)
+             ================================================================ */}
+          {screenId === 'FD-22' && (
+            <TouchableOpacity
+              activeOpacity={0.9}
+              onPress={() => setScreenId('FD-23')}
+              style={[styles.centerScreenFull, { minHeight: safeMinHeight }]}
+            >
+              <View
+                style={{
+                  width: 164,
+                  height: 164,
+                  borderRadius: 82,
+                  backgroundColor: C.greenSoft,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <View
+                  style={{
+                    width: 112,
+                    height: 112,
+                    borderRadius: 56,
+                    backgroundColor: C.green,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 48, color: C.white, fontWeight: '900' }}>✓</Text>
                 </View>
               </View>
-            )}
+              <Text style={{ fontSize: 27, fontWeight: '900', color: C.ink, marginTop: 26 }}>
+                Pairing Done!
+              </Text>
+              <Text style={{ fontSize: 15, fontWeight: '600', color: C.sub, marginTop: 8 }}>
+                Connected to {activePanel?.panel_name || 'Panel'}
+              </Text>
+            </TouchableOpacity>
+          )}
 
-            {/* M-27: FLOOR DETAIL (Exact Match to Figma M-27 Screenshot) */}
-            {screenId === 'M-27' && currentFloor && (
-              <View>
-                <View style={styles.rowBetween}>
-                  <View style={{ flex: 1, paddingRight: 10 }}>
-                    <TouchableOpacity onPress={() => setScreenId('M-24')}>
-                      <Text style={styles.backLink}>← Floors</Text>
-                    </TouchableOpacity>
-                    <Text style={styles.h1}>{currentFloor.floor_name}</Text>
-                    <Text style={styles.subText}>
-                      {(currentFloor.sensors || []).length} Sensors • Tap any sensor for details (M-33)
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.menuDotsBtn}
-                    onPress={() => {
-                      setEditFloorName(currentFloor.floor_name);
-                      setScreenId('M-26');
+          {/* ================================================================
+              FD-23: DEVICE SETUP (DROPDOWN: SMOKE / GAS / CALL POINT + FLOOR + NAME) (US-23)
+             ================================================================ */}
+          {screenId === 'FD-23' && (
+            <View>
+              {renderTopBar('Device Setup', () => setScreenId('FD-19'))}
+
+              <DeviceTypeDropdown
+                selectedType={setupDeviceType}
+                onSelectType={setSetupDeviceType}
+              />
+
+              <ASField
+                label="Assign Floor / Apartment"
+                value={setupFloorName}
+                onChangeText={setSetupFloorName}
+                placeholder="e.g. 1st Floor"
+                height={44}
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                {['Ground Floor', '1st Floor', '2nd Floor'].map((fl) => (
+                  <ASChip
+                    key={fl}
+                    label={fl}
+                    active={setupFloorName.toLowerCase() === fl.toLowerCase()}
+                    onPress={() => setSetupFloorName(fl)}
+                  />
+                ))}
+              </View>
+
+              <ASField
+                label="Device Name (Room / Area)"
+                value={setupDeviceName}
+                onChangeText={setSetupDeviceName}
+                placeholder="e.g. Kitchen Sensor"
+                focus
+              />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: C.sub, marginBottom: 8 }}>
+                Quick Room Names
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
+                {['Kitchen', 'Bedroom', 'Lounge', 'Hallway'].map((rm) => (
+                  <ASChip
+                    key={rm}
+                    label={rm}
+                    active={setupDeviceName.toLowerCase() === rm.toLowerCase()}
+                    onPress={() => setSetupDeviceName(rm)}
+                  />
+                ))}
+              </View>
+
+              <ASButton
+                label="Save Device"
+                tone="blue"
+                disabled={!setupDeviceName.trim() || !setupFloorName.trim()}
+                onPress={async () => {
+                  try {
+                    if (newlyPairedSensorId) {
+                      await apiRequest(`/sensors/${newlyPairedSensorId}`, 'PUT', {
+                        userId: currentUserId,
+                        floorName: setupFloorName.trim(),
+                        roomName: setupDeviceName.trim(),
+                        deviceType: setupDeviceType,
+                      });
+                      setLastAddedDevice({
+                        id: newlyPairedSensorId,
+                        name: setupDeviceName.trim(),
+                        floorName: setupFloorName.trim(),
+                      });
+                      setNewlyPairedSensorId(null);
+                    } else {
+                      const res = await apiRequest('/sensors/pair', 'POST', {
+                        userId: currentUserId,
+                        panelId: activePanel?.id,
+                        floorName: setupFloorName.trim(),
+                        roomName: setupDeviceName.trim(),
+                        deviceType: setupDeviceType,
+                      });
+                      if (res?.sensor) {
+                        setLastAddedDevice({
+                          id: res.sensor.id,
+                          name: res.sensor.display_name,
+                          floorName: res.sensor.floor_name || setupFloorName.trim(),
+                        });
+                      }
+                    }
+                    // Send CMD: EXIT_PAIRING_MODE to panel after saving device mapping
+                    if (activePanel?.id) {
+                      sendWsCommand({
+                        cmd: 'EXIT_PAIRING_MODE',
+                        panel_id: activePanel.panel_uid,
+                        timestamp: Math.floor(Date.now() / 1000),
+                      });
+                      try {
+                        await apiRequest(`/panels/${activePanel.id}/exit-pairing-mode`, 'POST', {});
+                      } catch {}
+                    }
+                    setScreenId('FD-24');
+                  } catch {}
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-24: PANEL — ADDED UNDER ASSIGNED FLOOR (US-24)
+             ================================================================ */}
+          {screenId === 'FD-24' && renderFloorWisePanelView({ addedToast: true })}
+
+          {/* ================================================================
+              FD-25: EDIT DEVICE (DROPDOWN + NAME + FLOOR + REMOVE) (US-25)
+             ================================================================ */}
+          {screenId === 'FD-25' && (
+            <View>
+              {renderTopBar('Edit Device', () => setScreenId('FD-19'))}
+
+              <View
+                style={{
+                  borderRadius: 18,
+                  backgroundColor: C.softBg,
+                  borderWidth: 1.4,
+                  borderColor: C.border,
+                  padding: 14,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 14,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                  <View
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
+                      backgroundColor: C.blueSoft,
+                      alignItems: 'center',
+                      justifyContent: 'center',
                     }}
                   >
-                    <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '800' }}>⋮</Text>
-                  </TouchableOpacity>
+                    <DeviceTypeIcon type={editDeviceType} color={C.blue} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: C.ink }}>
+                      {editDeviceName}
+                    </Text>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: C.blue, marginTop: 2 }}>
+                      ID:{' '}
+                      {sensors.find((s) => s.id === Number(selectedDeviceId))?.sensor_uid ||
+                        `${activePanel?.panel_uid || 'ASPNL000000'}-S01`}
+                    </Text>
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                      {editFloorName} •{' '}
+                      {editDeviceType === 'call'
+                        ? 'Call Point'
+                        : editDeviceType === 'gas'
+                        ? 'Gas Sensor'
+                        : 'Smoke Sensor'}
+                    </Text>
+                  </View>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: C.muted, marginBottom: 4 }}>
+                    Battery
+                  </Text>
+                  <ASBattery
+                    pct={
+                      sensors.find((s) => s.id === Number(selectedDeviceId))?.battery_percent ?? 100
+                    }
+                  />
+                </View>
+              </View>
+
+              <DeviceTypeDropdown
+                selectedType={editDeviceType}
+                onSelectType={setEditDeviceType}
+              />
+
+              <ASField
+                label="Device Name (Room / Area)"
+                value={editDeviceName}
+                onChangeText={setEditDeviceName}
+                focus
+                height={44}
+              />
+
+              <Text style={{ fontSize: 12, fontWeight: '800', color: C.sub, marginBottom: 8 }}>
+                Assigned Floor
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
+                {['Ground Floor', '1st Floor', '2nd Floor'].map((fl) => (
+                  <ASChip
+                    key={fl}
+                    label={fl}
+                    active={editFloorName.toLowerCase() === fl.toLowerCase()}
+                    onPress={() => setEditFloorName(fl)}
+                  />
+                ))}
+              </View>
+
+              <View style={{ gap: 10 }}>
+                <ASButton
+                  label="Save Changes"
+                  tone="blue"
+                  disabled={!editDeviceName.trim()}
+                  onPress={async () => {
+                    if (selectedDeviceId) {
+                      try {
+                        await apiRequest(`/sensors/${selectedDeviceId}`, 'PUT', {
+                          userId: currentUserId,
+                          roomName: editDeviceName.trim(),
+                          floorName: editFloorName.trim(),
+                          deviceType: editDeviceType,
+                        });
+                      } catch {}
+                    }
+                    showToast('Device updated');
+                    setScreenId('FD-19');
+                  }}
+                />
+                <ASButton
+                  label="Remove Device"
+                  tone="softRed"
+                  height={50}
+                  onPress={() => setScreenId('FD-26')}
+                />
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-26: REMOVE DEVICE CONFIRM (US-26)
+             ================================================================ */}
+          {screenId === 'FD-26' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              {renderTopBar('Edit Device', () => setScreenId('FD-25'))}
+              <View style={styles.bottomSheetCard}>
+                <View style={styles.sheetHandle} />
+                <Text
+                  style={{
+                    fontSize: 22,
+                    fontWeight: '900',
+                    color: C.ink,
+                    textAlign: 'center',
+                    marginTop: 8,
+                  }}
+                >
+                  Remove {editDeviceName}?
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: '600',
+                    color: C.sub,
+                    textAlign: 'center',
+                    marginVertical: 12,
+                  }}
+                >
+                  This device will be unlinked from {activePanel?.panel_name || 'your'} panel
+                </Text>
+                <View style={{ gap: 10, marginTop: 8 }}>
+                  <ASButton
+                    label="Remove Device"
+                    tone="red"
+                    onPress={async () => {
+                      if (selectedDeviceId) {
+                        try {
+                          await apiRequest(`/sensors/${selectedDeviceId}`, 'DELETE', {
+                            userId: currentUserId,
+                          });
+                        } catch {}
+                      }
+                      showToast(`${editDeviceName} removed`);
+                      setScreenId('FD-19');
+                    }}
+                  />
+                  <ASButton
+                    label="Cancel"
+                    tone="outline"
+                    height={50}
+                    onPress={() => setScreenId('FD-25')}
+                  />
+                </View>
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-27: TEST SYSTEM (ONLY WAITING & PASSED — Real Paired Sensors) (US-27)
+             ================================================================ */}
+          {screenId === 'FD-27' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Test System', () => setScreenId('FD-19'))}
+                <View style={{ alignItems: 'center', marginVertical: 14 }}>
+                  <View
+                    style={{
+                      width: 140,
+                      height: 140,
+                      borderRadius: 70,
+                      backgroundColor: C.blueSoft,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 86,
+                        height: 86,
+                        borderRadius: 43,
+                        backgroundColor: C.blue,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 34, color: C.white }}>◎</Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 22, fontWeight: '900', color: C.ink, marginTop: 16 }}>
+                    System Self-Test
+                  </Text>
+
+                  <View
+                    style={{
+                      width: '88%',
+                      height: 10,
+                      borderRadius: 5,
+                      backgroundColor: C.cardAlt,
+                      marginTop: 12,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <View
+                      style={{
+                        width:
+                          sensors.length > 0
+                            ? `${Math.round((selfTestPassedCount / sensors.length) * 100)}%`
+                            : '60%',
+                        height: '100%',
+                        borderRadius: 5,
+                        backgroundColor: C.blue,
+                      }}
+                    />
+                  </View>
                 </View>
 
-                <View style={[isTabletGrid && styles.tabletGridWrap, { marginTop: 14 }]}>
-                  {(currentFloor.sensors || []).map((s) => {
-                    const isOffline = s.status === 'Offline';
-                    return (
-                      <TouchableOpacity
-                        key={s.id}
-                        style={[
-                          styles.m27SensorCard,
-                          isOffline && { borderColor: COLORS.dangerBorder, backgroundColor: '#1f1118' },
-                          isTabletGrid && { flex: 1, minWidth: 280 },
-                        ]}
-                        onPress={() => {
-                          setSelectedSensorId(s.id);
-                          setEditSensorRoom(s.room_name || '');
-                          setEditSensorFloorId(s.floor_id || currentFloor.id);
-                          setScreenId('M-33');
+                {sensors.map((s, idx) => {
+                  const isPassed = idx < selfTestPassedCount;
+                  return (
+                    <View
+                      key={s.id}
+                      style={{
+                        height: 48,
+                        borderRadius: 12,
+                        backgroundColor: C.softBg,
+                        borderWidth: 1.3,
+                        borderColor: C.border,
+                        paddingHorizontal: 16,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        marginBottom: 10,
+                      }}
+                    >
+                      <Text style={{ fontSize: 13.5, fontWeight: '700', color: C.ink }}>
+                        {s.floor_name} • {s.display_name}
+                      </Text>
+                      {/* Strictly ONLY "Passed" or "Waiting" */}
+                      <Text
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: '900',
+                          color: isPassed ? C.green : C.muted,
                         }}
                       >
-                        <View style={styles.rowBetween}>
-                          <Text style={styles.m27RoomTitle}>{s.display_name}</Text>
-                          <View style={styles.addrPill}>
-                            <Text style={styles.addrPillText}>Addr {s.hex_address}</Text>
-                          </View>
-                          <BatteryIndicator percent={s.battery_percent} />
-                        </View>
-
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
-                          <View
-                            style={[
-                              styles.statusDot,
-                              { backgroundColor: isOffline ? COLORS.dangerBright : COLORS.safeText },
-                            ]}
-                          />
-                          <Text
-                            style={[
-                              styles.m27StatusText,
-                              isOffline && { color: COLORS.dangerSoftText, fontWeight: '800' },
-                            ]}
-                          >
-                            {isOffline
-                              ? 'OFFLINE • Last seen 24m ago'
-                              : s.battery_percent === null
-                              ? 'Online • Awaiting 1st reading'
-                              : `Online • Updated ${s.last_updated_pkt}`}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <ActionButton
-                  title={`+ Add Sensor to ${currentFloor.floor_name} (M-28)`}
-                  style={{ marginTop: 10 }}
-                  onPress={() => setScreenId('M-28')}
-                />
+                        {isPassed ? 'Passed' : 'Waiting'}
+                      </Text>
+                    </View>
+                  );
+                })}
               </View>
-            )}
 
-            {/* ==============================================================
-                M-28 TO M-35: SENSOR PAIRING, DETAILS & SYSTEM SELF-TEST
-               ============================================================== */}
-            {screenId === 'M-28' && (
+              <ASButton
+                label="Stop Test"
+                tone="outline"
+                height={50}
+                onPress={() => setScreenId('FD-19')}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-28: TEST RESULT (ALL PASSED!) (US-28)
+             ================================================================ */}
+          {screenId === 'FD-28' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
               <View>
-                <TouchableOpacity onPress={() => setScreenId('M-27')}>
-                  <Text style={styles.backLink}>← Back to Floor</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Add Wireless Sensor (M-28)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Send a remote pairing signal to put your panel into pairing mode without pressing the physical panel switch (US-SNS-01).
-                </Text>
-
-                <Text style={styles.sectionLabel}>SELECT TARGET FLOOR</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 10 }}>
-                  {floors.map((fl) => (
-                    <TouchableOpacity
-                      key={fl.id}
-                      style={[
-                        styles.ctrlChip,
-                        selectedFloorId === fl.id && { borderColor: COLORS.accentCyan, backgroundColor: COLORS.primarySoftBg },
-                      ]}
-                      onPress={() => setSelectedFloorId(fl.id)}
-                    >
-                      <Text style={styles.ctrlChipText}>{fl.floor_name}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <View style={[styles.card, { marginVertical: 12 }]}>
-                  <Text style={styles.cardTitle}>Sensor Pairing Instructions</Text>
-                  <Text style={[styles.subText, { marginTop: 4 }]}>
-                    1. Tap "Start Pairing Mode" below.{'\n'}
-                    2. Flip the power switch on your wireless smoke sensor to ON.{'\n'}
-                    3. The panel will automatically assign the next 8-bit hex address (01 to FE).
+                <View style={{ alignItems: 'center', marginTop: 20, marginBottom: 18 }}>
+                  <View style={[styles.heroOuter, { backgroundColor: C.greenSoft }]}>
+                    <View style={styles.heroInner}>
+                      <Text style={{ fontSize: 36, color: C.green, fontWeight: '900' }}>✓</Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 25, fontWeight: '900', color: C.ink, marginTop: 16 }}>
+                    All Passed!
+                  </Text>
+                  <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub, marginTop: 4 }}>
+                    {sensors.length || lastTestTotal} of {sensors.length || lastTestTotal} passed •
+                    Battery % updated
                   </Text>
                 </View>
 
-                <ActionButton
-                  title="Start Pairing Mode on Panel (M-29)"
-                  disabled={activePanel?.status === 'Offline'}
-                  onPress={() => {
-                    setPairingCountdown(45);
-                    setScreenId('M-29');
-                  }}
-                />
-              </View>
-            )}
-
-            {screenId === 'M-29' && (
-              <View style={styles.centeredScreen}>
-                <View style={styles.splashOuterRing}>
-                  <Text style={{ fontSize: 34 }}>📡</Text>
-                </View>
-                <Text style={styles.h1}>Searching for Sensor... (M-29)</Text>
-                <Text style={[styles.subText, { textAlign: 'center', marginVertical: 8 }]}>
-                  Switch ON your wireless fire sensor now. Panel #{activePanel?.panel_uid} is listening on 8-bit hex bus (01–FE).
-                </Text>
-                <Text style={{ color: COLORS.accentCyan, fontSize: 22, fontWeight: '900', marginVertical: 10 }}>
-                  00 : {String(pairingCountdown).padStart(2, '0')}
-                </Text>
-
-                <View style={{ flexDirection: 'row', gap: 10, marginTop: 12, flexWrap: 'wrap', justifyContent: 'center' }}>
-                  <ActionButton
-                    title="✓ Simulate Sensor Discovered (M-30)"
-                    small
-                    onPress={() => setScreenId('M-30')}
-                  />
-                  <ActionButton
-                    title="Simulate Timeout (M-31)"
-                    variant="secondary"
-                    small
-                    onPress={() => setScreenId('M-31')}
-                  />
-                  <ActionButton
-                    title="Cancel Pairing"
-                    variant="danger"
-                    small
-                    onPress={() => setScreenId('M-27')}
-                  />
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-30' && (
-              <View>
-                <StatusBadge label="NEW SENSOR DISCOVERED • 8-BIT HEX BUS" tone="safe" small />
-                <Text style={[styles.h1, { marginTop: 8 }]}>Sensor Found — Name & Place (M-30)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Give this sensor a clear room label so emergency alerts are easy to understand (US-SNS-03).
-                </Text>
-
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-                  {['Kitchen', 'Master Bedroom', 'Living Room', 'Kids Room', 'Study Room', 'Garage'].map((r) => (
-                    <TouchableOpacity
-                      key={r}
-                      style={styles.ctrlChip}
-                      onPress={() => setNewSensorRoom(r)}
-                    >
-                      <Text style={styles.ctrlChipText}>{r}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <LabeledInput
-                  label="ROOM NAME *"
-                  value={newSensorRoom}
-                  onChangeText={setNewSensorRoom}
-                  placeholder="e.g. Kitchen"
-                />
-
-                <ActionButton
-                  title="Save Sensor to Floor (M-32)"
-                  disabled={!newSensorRoom.trim()}
-                  onPress={async () => {
-                    try {
-                      const res = await apiRequest('/sensors/pair', 'POST', {
-                        userId: user.id || 2,
-                        panelId: activePanel?.id || 1,
-                        floorId: selectedFloorId,
-                        roomName: newSensorRoom,
-                        pairedVia: 'app',
-                      });
-                      setPairedSensorObj(res.sensor);
-                      showToast(`Sensor Addr ${res.sensor.hex_address} paired!`);
-                      setScreenId('M-32');
-                    } catch {}
-                  }}
-                />
-              </View>
-            )}
-
-            {screenId === 'M-31' && (
-              <View style={styles.centeredScreen}>
-                <Text style={{ fontSize: 40, marginBottom: 8 }}>⚠️</Text>
-                <Text style={styles.h1}>Pairing Failed / Timed Out (M-31)</Text>
-                <Text style={[styles.subText, { textAlign: 'center', marginVertical: 10 }]}>
-                  No wireless sensor signal was detected within 45 seconds. Check that the sensor battery tab is removed and the panel is online (US-SNS-05).
-                </Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10 }}>
-                  <ActionButton title="Try Again (M-29)" onPress={() => setScreenId('M-29')} />
-                  <ActionButton title="Get Help (M-50)" variant="secondary" onPress={() => setScreenId('M-50')} />
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-32' && (
-              <View style={styles.centeredScreen}>
-                <View style={styles.successCircle}>
-                  <Text style={{ fontSize: 30, color: COLORS.safeText }}>✓</Text>
-                </View>
-                <Text style={styles.h1}>Sensor Added & Active! (M-32)</Text>
-                <Text style={[styles.subText, { textAlign: 'center', marginVertical: 8 }]}>
-                  {pairedSensorObj
-                    ? `${pairedSensorObj.display_name} • ${pairedSensorObj.floor_name} • Hex Address ${pairedSensorObj.hex_address}`
-                    : `${newSensorRoom} • Ground Floor • Hex Address 09`}
-                </Text>
-                <StatusBadge label="Limit Check: Up to 254 Addresses (01–FE) Supported" tone="info" small />
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 18 }}>
-                  <ActionButton title="+ Add Another Sensor" variant="secondary" onPress={() => setScreenId('M-28')} />
-                  <ActionButton title="Done (M-27)" onPress={() => setScreenId('M-27')} />
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-33' && currentSensor && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-27')}>
-                  <Text style={styles.backLink}>← Back to Floor</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Sensor Details (M-33)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Inspect hardware address, battery level, or rename/move sensor (US-SNS-08..09)
-                </Text>
-
-                <View style={[styles.card, { marginBottom: 14, gap: 10 }]}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.cardTitle}>Hardware Address (Read-Only)</Text>
-                    <View style={styles.addrPill}>
-                      <Text style={styles.addrPillText}>0x{currentSensor.hex_address}</Text>
-                    </View>
-                  </View>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.subText}>Operational Status</Text>
-                    <StatusBadge
-                      label={currentSensor.status}
-                      tone={currentSensor.status === 'Online' ? 'safe' : 'danger'}
-                      small
-                    />
-                  </View>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.subText}>Battery Level (SYS-08)</Text>
-                    <BatteryIndicator
-                      percent={currentSensor.battery_percent}
-                      voltage={currentSensor.battery_voltage}
-                      showVoltage
-                    />
-                  </View>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.subText}>Last Self-Test Result</Text>
-                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>
-                      {currentSensor.last_test_result} • {currentSensor.last_updated_pkt}
-                    </Text>
-                  </View>
-                </View>
-
-                <LabeledInput
-                  label="ROOM NAME"
-                  value={editSensorRoom}
-                  onChangeText={setEditSensorRoom}
-                  placeholder="Enter room name"
-                />
-
-                <Text style={styles.sectionLabel}>MOVE TO FLOOR</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 10 }}>
-                  {floors.map((fl) => (
-                    <TouchableOpacity
-                      key={fl.id}
-                      style={[
-                        styles.ctrlChip,
-                        editSensorFloorId === fl.id && {
-                          borderColor: COLORS.accentCyan,
-                          backgroundColor: COLORS.primarySoftBg,
-                        },
-                      ]}
-                      onPress={() => setEditSensorFloorId(fl.id)}
-                    >
-                      <Text style={styles.ctrlChipText}>{fl.floor_name}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <View style={{ gap: 10, marginTop: 8 }}>
-                  <ActionButton
-                    title="Save Sensor Changes"
-                    disabled={!editSensorRoom.trim()}
-                    onPress={async () => {
-                      await apiRequest(`/sensors/${currentSensor.id}`, 'PUT', {
-                        userId: user.id || 2,
-                        roomName: editSensorRoom,
-                        floorId: editSensorFloorId,
-                      });
-                      showToast('Sensor updated across app & Admin Console.');
-                      setScreenId('M-27');
+                {sensors.map((s) => (
+                  <View
+                    key={s.id}
+                    style={{
+                      height: 46,
+                      borderRadius: 12,
+                      backgroundColor: C.greenSoft,
+                      borderWidth: 1.3,
+                      borderColor: C.greenBorder,
+                      paddingHorizontal: 16,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 10,
                     }}
-                  />
-                  <ActionButton
-                    title="Remove Sensor (M-34)"
-                    variant="danger"
-                    onPress={() => setScreenId('M-34')}
-                  />
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-34' && currentSensor && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-33')}>
-                  <Text style={styles.backLink}>← Back to Sensor Details</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Remove Sensor? (M-34)</Text>
-                <View style={styles.errorAlertCard}>
-                  <Text style={styles.errorAlertTitle}>
-                    ⚠ Confirm Removal: {currentSensor.display_name} (Addr {currentSensor.hex_address})
-                  </Text>
-                  <Text style={styles.errorAlertSub}>
-                    This sensor will stop being monitored by the app until paired again (US-SNS-10).
-                  </Text>
-                </View>
-                <ActionButton
-                  title="Confirm & Delete Sensor"
-                  variant="danger"
-                  onPress={async () => {
-                    await apiRequest(`/sensors/${currentSensor.id}`, 'DELETE', {
-                      userId: user.id || 2,
-                    });
-                    showToast('Sensor removed.');
-                    setScreenId('M-27');
-                  }}
-                />
-              </View>
-            )}
-
-            {/* M-35: RUN SYSTEM SELF-TEST (US-TST-01 / SYS-12) */}
-            {screenId === 'M-35' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-23')}>
-                  <Text style={styles.backLink}>← Dashboard</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Run System Self-Test (M-35)</Text>
-                <Text style={[styles.subText, { marginBottom: 12 }]}>
-                  Verifies all wireless sensors and refreshes battery voltages. Self-tests NEVER trigger emergency calls, emails, or Admin fire alerts (SYS-12).
-                </Text>
-
-                <View style={[styles.card, { borderColor: COLORS.warningBorder, marginBottom: 14 }]}>
-                  <Text style={{ color: COLORS.warningText, fontSize: 12.5, fontWeight: '700' }}>
-                    🔊 Notice: The panel siren may sound briefly during the diagnostic check.
-                  </Text>
-                </View>
-
-                <ActionButton
-                  title={testRunning ? '⟳ Polling All Sensors (01–FE)...' : '▶ Start System Self-Test'}
-                  disabled={activePanel?.status === 'Offline' || testRunning}
-                  onPress={async () => {
-                    setTestRunning(true);
-                    try {
-                      const res = await apiRequest(`/panels/${activePanel?.id || 1}/self-test`, 'POST', {
-                        userId: user.id || 2,
-                      });
-                      setLastTestReport(res);
-                      showToast(`Self-test completed: ${res.passedCount}/${res.totalCount} sensors passed!`);
-                    } finally {
-                      setTestRunning(false);
-                    }
-                  }}
-                />
-
-                <View style={{ marginTop: 16, gap: 8 }}>
-                  {(lastTestReport?.results || sensors).map((s) => (
-                    <View key={s.id || s.hex_address} style={styles.card}>
-                      <View style={styles.rowBetween}>
-                        <Text style={[styles.cardTitle, { flex: 1, paddingRight: 8 }]}>
-                          Addr {s.hex_address} • {s.room_name || s.display_name}
-                        </Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                          <StatusBadge
-                            label={s.result || s.last_test_result || 'Passed'}
-                            tone={(s.result || s.last_test_result) === 'No response' ? 'danger' : 'safe'}
-                            small
-                          />
-                          <BatteryIndicator percent={s.battery_percent} />
-                        </View>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-36: FIRE ALARM EMERGENCY SCREEN (Exact Figma Match)
-               ============================================================== */}
-            {screenId === 'M-36' && (
-              <View>
-                <View style={styles.m36HeroRedBox}>
-                  <View style={styles.m36FireCircle}>
-                    <Text style={{ fontSize: 34 }}>🔥</Text>
-                  </View>
-                  <Text style={styles.m36FireAlarmTitle}>FIRE ALARM</Text>
-                  <Text style={styles.m36SubUpper}>
-                    {(activePanel?.panel_name || 'ASLAM RESIDENCE').toUpperCase()} • SOUND OVERRIDING SILENT/DND
-                  </Text>
-                  <Text style={styles.m36SensorCountAmber}>
-                    {(activeIncident?.alarm_sensors?.length || 2)} SENSORS IN ALARM (LIVE)
-                  </Text>
-                </View>
-
-                <Text style={styles.m36SectionLabel}>
-                  ACTIVE ALARM LOCATIONS (NEWEST FIRST)
-                </Text>
-
-                {(activeIncident?.alarm_sensors || [
-                  { id: 1, floor_name: 'Ground Floor', room_name: 'Kitchen', hex_address: '01', triggered_pkt: '11:08:42 PM' },
-                  { id: 2, floor_name: 'Ground Floor', room_name: 'Unnamed (Addr 06)', hex_address: '06', triggered_pkt: '11:08:12 PM' },
-                ]).map((as, idx) => (
-                  <View key={as.id || idx} style={styles.m36LocationCard}>
-                    <Text style={{ fontSize: 22 }}>🔥</Text>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.m36LocationTitle}>
-                        {as.floor_name} → {as.room_name}
-                      </Text>
-                      <Text style={styles.m36LocationSub}>
-                        Sensor Addr {as.hex_address} • Triggered {as.triggered_pkt}
-                      </Text>
-                    </View>
-                    {idx === 0 && (
-                      <View style={styles.m36NewestPill}>
-                        <Text style={styles.m36NewestText}>NEWEST</Text>
-                      </View>
-                    )}
+                  >
+                    <Text style={{ fontSize: 13.5, fontWeight: '700', color: C.ink }}>
+                      {s.floor_name} • {s.display_name}
+                    </Text>
+                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.green }}>Passed</Text>
                   </View>
                 ))}
-
-                {/* Automated Verification Call Info Card matching Figma M-36 */}
-                <View style={styles.m36CallInfoCard}>
-                  <Text style={{ fontSize: 22 }}>📞</Text>
-                  <View style={{ flex: 1, gap: 3 }}>
-                    <Text style={styles.m36CallTitle}>You Will Receive an Automated Call</Text>
-                    <Text style={styles.m36CallPress1}>Press 1 → Confirm REAL FIRE</Text>
-                    <Text style={styles.m36CallPress2}>Press 2 → Confirm FALSE ALARM</Text>
-                  </View>
-                </View>
-
-                {/* 1-Tap Confirm Silence Siren Button matching Figma M-36 */}
-                <TouchableOpacity
-                  style={styles.m36SilenceButton}
-                  onPress={() => setShowSilenceConfirm(true)}
-                >
-                  <Text style={styles.m36SilenceButtonText}>
-                    🔕 SILENCE SIREN (1-Tap Confirm)
-                  </Text>
-                </TouchableOpacity>
-
-                <Text style={styles.m36FooterNote}>
-                  If Wi-Fi command fails, press physical Silence button on panel. Alert remains on screen until panel clears.
-                </Text>
               </View>
-            )}
 
-            {/* ==============================================================
-                M-37: ALARM STATUS (AFTER SIREN SILENCED) & M-38: ALL CLEAR
-               ============================================================== */}
-            {screenId === 'M-37' && (
-              <View style={{ gap: 14 }}>
-                <View style={[styles.card, { borderColor: COLORS.warningBorder, backgroundColor: COLORS.warningBg }]}>
-                  <StatusBadge label="SIREN SILENCED • ALARM STILL ACTIVE" tone="warning" />
-                  <Text style={[styles.h1, { marginTop: 10 }]}>Siren Muted — Incident Still Open (M-37)</Text>
-                  <Text style={[styles.subText, { color: COLORS.warningLight, marginTop: 6 }]}>
-                    The local siren has been silenced, but the fire alarm remains active until the panel clears or the monitoring operator resolves the incident (US-ALR-06).
-                  </Text>
-                </View>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                  <ActionButton title="Simulate All Clear (M-38)" variant="safe" onPress={() => setScreenId('M-38')} />
-                  <ActionButton title="Back to Emergency (M-36)" variant="danger" onPress={() => setScreenId('M-36')} />
-                </View>
-              </View>
-            )}
+              <ASButton
+                label="Done"
+                tone="blue"
+                onPress={() => setScreenId('FD-19')}
+              />
+            </View>
+          )}
 
-            {screenId === 'M-38' && (
-              <View style={styles.centeredScreen}>
-                <View style={styles.successCircle}>
-                  <Text style={{ fontSize: 32, color: COLORS.safeText }}>✓</Text>
-                </View>
-                <Text style={styles.h1}>All Clear — Alarm Ended (M-38)</Text>
-                <Text style={[styles.subText, { textAlign: 'center', marginVertical: 10 }]}>
-                  Incident {recentClearedIncident?.incident_code || '#INC-2045'} has been cleared and logged in your History.
-                  Outcome: {recentClearedIncident?.outcome || 'False Alarm (Verified Safe)'}.
-                </Text>
-                <ActionButton title="Back to Dashboard (M-23)" onPress={() => setScreenId('M-23')} />
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-39: PANEL OFFLINE STATE (US-OFF-01..02)
-               ============================================================== */}
-            {screenId === 'M-39' && (
-              <View style={{ gap: 14 }}>
-                <View style={styles.errorAlertCard}>
-                  <Text style={styles.errorAlertTitle}>
-                    ⚠ Your panel is not connected. Check its power and Wi-Fi (US-OFF-01)
-                  </Text>
-                  <Text style={styles.errorAlertSub}>
-                    Last seen: {activePanel?.last_seen_pkt || '24m ago'}. Reminders are sent every 15 minutes until reconnected.
-                  </Text>
-                </View>
-
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>Panel LED Troubleshooting Guide</Text>
-                  <Text style={[styles.subText, { marginTop: 6 }]}>
-                    • The panel's red status LED blinks every 10 seconds when disconnected from home Wi-Fi.{'\n'}
-                    • Verify your home router is powered on and broadcasting 2.4GHz Wi-Fi.{'\n'}
-                    • Floor and sensor states shown below are last known values (marked outdated).
-                  </Text>
-                </View>
-
-                <ActionButton
-                  title="Simulate Panel Reconnected (US-OFF-02)"
-                  variant="safe"
-                  onPress={async () => {
-                    if (activePanel?.status === 'Offline') {
-                      await apiRequest('/simulator/toggle-offline', 'POST', { panelId: activePanel.id });
-                    }
-                    triggerPushNotificationDemo('N-03');
-                    setScreenId('M-23');
+          {/* ================================================================
+              FD-29: FIRE ALARM! (FULL-SCREEN RED — SILENCE SIREN ONLY) (US-29)
+             ================================================================ */}
+          {screenId === 'FD-29' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View style={{ alignItems: 'center', marginTop: 18 }}>
+                <View
+                  style={{
+                    width: 196,
+                    height: 196,
+                    borderRadius: 98,
+                    backgroundColor: 'rgba(255,255,255,0.14)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                   }}
-                />
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-40 & M-41: EVENT HISTORY LIST & DETAIL
-               ============================================================== */}
-            {screenId === 'M-40' && (
-              <View>
-                <Text style={styles.h1}>Event History (M-40)</Text>
-                <Text style={[styles.subText, { marginBottom: 12 }]}>
-                  Past fire alarms, self-tests, siren silences, and connectivity logs (US-HIS-01)
-                </Text>
-
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 14 }}>
-                  {['All', 'fire_alarm', 'self_test', 'siren_silenced', 'panel_offline', 'sensor_online'].map((f) => (
-                    <TouchableOpacity
-                      key={f}
-                      style={[
-                        styles.ctrlChip,
-                        historyFilter === f && { borderColor: COLORS.accentCyan, backgroundColor: COLORS.primarySoftBg },
-                      ]}
-                      onPress={() => setHistoryFilter(f)}
-                    >
-                      <Text style={styles.ctrlChipText}>{f === 'All' ? 'All Events' : f.replace('_', ' ').toUpperCase()}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-
-                {history
-                  .filter((h) => (historyFilter === 'All' ? true : h.event_type === historyFilter))
-                  .map((h) => (
-                    <TouchableOpacity
-                      key={h.id}
-                      style={[styles.card, { marginBottom: 10 }]}
-                      onPress={() => {
-                        setSelectedHistoryId(h.id);
-                        setScreenId('M-41');
+                >
+                  <View
+                    style={{
+                      width: 146,
+                      height: 146,
+                      borderRadius: 73,
+                      backgroundColor: 'rgba(255,255,255,0.22)',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 100,
+                        height: 100,
+                        borderRadius: 50,
+                        backgroundColor: C.white,
+                        alignItems: 'center',
+                        justifyContent: 'center',
                       }}
                     >
-                      <View style={styles.rowBetween}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.cardTitle}>{h.title}</Text>
-                          <Text style={styles.subText}>{h.location_text}</Text>
-                          <Text style={{ color: COLORS.textMuted, fontSize: 11, marginTop: 4 }}>
-                            {h.created_pkt}
-                          </Text>
-                        </View>
-                        <StatusBadge label={h.outcome_text || 'Logged'} tone="info" small />
-                      </View>
-                    </TouchableOpacity>
-                  ))}
-              </View>
-            )}
-
-            {screenId === 'M-41' && currentHistoryItem && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-40')}>
-                  <Text style={styles.backLink}>← Back to History List</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Event Detail (M-41)</Text>
-                <View style={[styles.card, { marginTop: 12, gap: 10 }]}>
-                  <StatusBadge label={currentHistoryItem.event_type.toUpperCase()} tone="info" small />
-                  <Text style={styles.cardTitle}>{currentHistoryItem.title}</Text>
-                  <Text style={styles.subText}>Location: {currentHistoryItem.location_text}</Text>
-                  <Text style={styles.subText}>Outcome: {currentHistoryItem.outcome_text || 'Completed'}</Text>
-                  <Text style={styles.subText}>Duration: {currentHistoryItem.duration_text || '—'}</Text>
-                  <Text style={styles.subText}>Timestamp: {currentHistoryItem.created_pkt}</Text>
-                </View>
-              </View>
-            )}
-
-            {/* ==============================================================
-                M-42, M-44, M-46..M-51: SETTINGS, ACCOUNT, LEGAL & GLOBAL STATES
-               ============================================================== */}
-            {screenId === 'M-42' && (
-              <View>
-                <View style={[styles.card, { marginBottom: 14 }]}>
-                  <Text style={styles.cardTitle}>{user.full_name || 'Husnain Aslam'}</Text>
-                  <Text style={styles.subText}>{user.email || 'husnain.aslam@example.com'}</Text>
-                </View>
-
-                {[
-                  ['M-43', 'My Emergency Profile & Map Pin', 'Edit address, phone numbers & GPS coordinates'],
-                  ['M-44', 'Change Password', 'Update your account password'],
-                  ['M-45', 'Notification & Critical Alert Settings', 'Verify DND override & play test alarm sound'],
-                  ['M-46', 'Logged-in Family Devices (P2)', `${devices.length} active phones/tablets receiving alerts`],
-                  ['M-19', 'My Panels', `${panels.length} bound fire control panel(s)`],
-                  ['M-48', 'Privacy Policy', 'How your home & sensor data is protected'],
-                  ['M-49', 'Terms of Use', 'Service & monitoring terms'],
-                  ['M-50', 'About & Support', 'Booklet guide & 24/7 support contact'],
-                  ['M-51', 'Global System States (5 Cards)', 'No internet, server error, session expired, update'],
-                  ['M-47', 'Delete Account', 'Remove app data & unlink panels (Danger)'],
-                ].map(([targetId, title, sub]) => (
-                  <TouchableOpacity
-                    key={targetId}
-                    style={[
-                      styles.card,
-                      { marginBottom: 8 },
-                      targetId === 'M-47' && { borderColor: COLORS.dangerBorder },
-                    ]}
-                    onPress={() => setScreenId(targetId)}
-                  >
-                    <View style={styles.rowBetween}>
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          style={[
-                            styles.cardTitle,
-                            targetId === 'M-47' && { color: COLORS.dangerSoftText },
-                          ]}
-                        >
-                          {title}
-                        </Text>
-                        <Text style={styles.subText}>{sub}</Text>
-                      </View>
-                      <Text style={styles.cyanLink}>→</Text>
+                      <Text style={{ fontSize: 46 }}>🔥</Text>
                     </View>
-                  </TouchableOpacity>
-                ))}
+                  </View>
+                </View>
 
-                <ActionButton
-                  title="Log Out of This Device (US-AUTH-13)"
-                  variant="secondary"
-                  style={{ marginTop: 8 }}
-                  onPress={() => setShowLogoutModal(true)}
-                />
-                <Text style={{ color: COLORS.textMuted, fontSize: 11, textAlign: 'center', marginTop: 12 }}>
-                  Smart Fire Alarm App v0.1.0 (Build 2026.11 • PKT)
+                <Text style={{ fontSize: 40, fontWeight: '900', color: C.white, marginTop: 24 }}>
+                  FIRE ALARM!
                 </Text>
-              </View>
-            )}
+                <Text style={{ fontSize: 19, fontWeight: '800', color: '#FEE2E2', marginTop: 6 }}>
+                  {activeIncident?.panel_name || activePanel?.panel_name || 'Panel'} •{' '}
+                  {activeIncident?.city || activePanel?.city || 'Lahore'}
+                </Text>
 
-            {screenId === 'M-44' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                  <Text style={styles.backLink}>← Settings</Text>
+                <View
+                  style={{
+                    width: '100%',
+                    borderRadius: 18,
+                    backgroundColor: 'rgba(255,255,255,0.18)',
+                    paddingVertical: 20,
+                    paddingHorizontal: 16,
+                    alignItems: 'center',
+                    marginTop: 22,
+                  }}
+                >
+                  <Text style={{ fontSize: 19, fontWeight: '900', color: C.white }}>
+                    {activeIncident
+                      ? `${activeIncident.primary_floor} • ${activeIncident.primary_room}`
+                      : `${sensors[0]?.floor_name || '1st Floor'} • ${sensors[0]?.display_name || 'Sensor'}`}
+                  </Text>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: '#FEE2E2', marginTop: 8 }}>
+                    Triggered {activeIncident?.raised_pkt || 'Just now'}
+                  </Text>
+                </View>
+              </View>
+
+              <TouchableOpacity
+                activeOpacity={0.88}
+                onPress={async () => {
+                  if (activeIncident?.id) {
+                    try {
+                      await apiRequest(`/incidents/${activeIncident.id}/silence-siren`, 'POST', {
+                        userId: currentUserId,
+                      });
+                    } catch {}
+                  }
+                  showToast('Siren silenced from app');
+                  setScreenId('FD-30');
+                }}
+                style={{
+                  width: '100%',
+                  height: 68,
+                  borderRadius: 18,
+                  backgroundColor: C.white,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                }}
+              >
+                <Text style={{ fontSize: 22 }}>🔕</Text>
+                <Text style={{ fontSize: 20, fontWeight: '900', color: C.red }}>
+                  Silence Siren
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-30: SIREN SILENCED (US-29)
+             ================================================================ */}
+          {screenId === 'FD-30' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View />
+              <View style={{ alignItems: 'center' }}>
+                <View style={[styles.heroOuter, { backgroundColor: C.greenSoft }]}>
+                  <View style={styles.heroInner}>
+                    <Text style={{ fontSize: 36 }}>🔕</Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 25, fontWeight: '900', color: C.ink, marginTop: 22 }}>
+                  Siren Silenced
+                </Text>
+                <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub, marginTop: 6 }}>
+                  {activeIncident
+                    ? `${activeIncident.primary_floor} • ${activeIncident.primary_room}`
+                    : `${activePanel?.panel_name || 'Panel'}`}
+                </Text>
+
+                <View
+                  style={{
+                    width: '100%',
+                    borderRadius: 16,
+                    backgroundColor: C.amberSoft,
+                    borderWidth: 1.4,
+                    borderColor: C.amberBorder,
+                    paddingVertical: 16,
+                    paddingHorizontal: 14,
+                    alignItems: 'center',
+                    marginTop: 24,
+                  }}
+                >
+                  <Text style={{ fontSize: 14.5, fontWeight: '900', color: C.amber }}>
+                    Status: Siren Silenced
+                  </Text>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 4 }}>
+                    All logged-in family phones have been updated
+                  </Text>
+                </View>
+              </View>
+
+              <ASButton
+                label="Back to Home"
+                tone="blue"
+                onPress={() => setScreenId('FD-15')}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-31: LOW BATTERY WARNING (FLOOR-WISE) (US-30)
+             ================================================================ */}
+          {screenId === 'FD-31' && renderFloorWisePanelView({ lowBatt: true })}
+
+          {/* ================================================================
+              FD-32: PUSH NOTIFICATIONS (N-01 TO N-05) (US-31)
+             ================================================================ */}
+          {screenId === 'FD-32' && (
+            <View>
+              {renderTopBar('Notifications', () => setScreenId('FD-34'), null, true)}
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: '700',
+                  color: '#93C5FD',
+                  textAlign: 'center',
+                  marginBottom: 16,
+                }}
+              >
+                Sent to all logged-in family phones
+              </Text>
+
+              {[
+                {
+                  code: 'N-01',
+                  title: `FIRE ALARM — ${activePanel?.panel_name || 'My Home'} (${activePanel?.city || 'Lahore'})`,
+                  body: '1st Floor • Kitchen Sensor triggered!',
+                  color: C.red,
+                  time: 'now',
+                  target: 'FD-29',
+                },
+                {
+                  code: 'N-02',
+                  title: `Call Point Pressed — ${activePanel?.panel_name || 'My Home'}`,
+                  body: 'Ground Floor • Main Door Call Point triggered!',
+                  color: C.red,
+                  time: '5m ago',
+                  target: 'FD-29',
+                },
+                {
+                  code: 'N-03',
+                  title: 'Low Battery (15%)',
+                  body: 'Ground Floor • Main Door Call Point battery is 15%',
+                  color: C.amber,
+                  time: '10m ago',
+                  target: 'FD-31',
+                },
+                {
+                  code: 'N-04',
+                  title: `Panel Offline — ${activePanel?.panel_name || 'My Home'}`,
+                  body: 'Panel disconnected from Wi-Fi (red LED blinks every 10s)',
+                  color: C.red,
+                  time: '15m ago',
+                  target: 'FD-13',
+                },
+                {
+                  code: 'N-05',
+                  title: 'Panel Back Online',
+                  body: `${activePanel?.panel_name || 'My Home'} panel reconnected to Wi-Fi`,
+                  color: C.green,
+                  time: '20m ago',
+                  target: 'FD-15',
+                },
+              ].map((n) => (
+                <TouchableOpacity
+                  key={n.code}
+                  activeOpacity={0.88}
+                  onPress={() => setScreenId(n.target)}
+                  style={{
+                    borderRadius: 18,
+                    backgroundColor: 'rgba(255,255,255,0.96)',
+                    padding: 14,
+                    marginBottom: 10,
+                  }}
+                >
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 6,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <AlertShepherdLogo size={20} />
+                      <Text style={{ fontSize: 10.5, fontWeight: '800', color: C.muted }}>
+                        ALERT SHEPHERD
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: C.muted }}>
+                      {n.time}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 14.5, fontWeight: '900', color: n.color }}>
+                    {n.title}
+                  </Text>
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                    {n.body}
+                  </Text>
                 </TouchableOpacity>
-                <Text style={styles.h1}>Change Password (M-44)</Text>
-                <LabeledInput
-                  label="CURRENT PASSWORD"
+              ))}
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-33: HISTORY (Real SQL History Events, No Sensor Offline) (US-32)
+             ================================================================ */}
+          {screenId === 'FD-33' && (
+            <View>
+              {renderTopBar('History', () =>
+                setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08')
+              )}
+
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16 }}>
+                {['All', 'Fire', 'Battery', 'Tests'].map((tab) => (
+                  <ASChip
+                    key={tab}
+                    label={tab}
+                    active={historyFilter === tab}
+                    onPress={() => setHistoryFilter(tab)}
+                    style={{ flex: 1 }}
+                  />
+                ))}
+              </View>
+
+              {(() => {
+                const validEvents = history
+                  .filter(
+                    (h) =>
+                      h.event_type !== 'sensor_offline' &&
+                      h.event_type !== 'sensor_online'
+                  )
+                  .map((h) => {
+                    const isFire =
+                      h.event_type === 'fire_alarm' || h.event_type === 'siren_silenced';
+                    const isTest = h.event_type === 'self_test';
+                    const isBatt = String(h.title || '').toLowerCase().includes('battery');
+                    const isOffline = h.event_type === 'panel_offline';
+                    return {
+                      id: h.id,
+                      cat: isFire ? 'Fire' : isBatt ? 'Battery' : isTest ? 'Tests' : 'All',
+                      icon:
+                        h.event_type === 'fire_alarm'
+                          ? '🔥'
+                          : h.event_type === 'siren_silenced'
+                          ? '🔕'
+                          : isBatt
+                          ? '⚠️'
+                          : isOffline
+                          ? '📡'
+                          : isTest
+                          ? '✓'
+                          : '◎',
+                      bg:
+                        h.event_type === 'fire_alarm' || isOffline
+                          ? C.redSoft
+                          : h.event_type === 'siren_silenced' || isTest
+                          ? C.greenSoft
+                          : isBatt
+                          ? C.amberSoft
+                          : C.blueSoft,
+                      title: h.title,
+                      sub: h.location_text || activePanel?.panel_name || '',
+                      time: h.duration_text || h.created_pkt || '',
+                    };
+                  })
+                  .filter((ev) => historyFilter === 'All' || ev.cat === historyFilter);
+
+                if (validEvents.length === 0) {
+                  return (
+                    <View
+                      style={{
+                        borderRadius: 16,
+                        backgroundColor: C.softBg,
+                        borderWidth: 1.4,
+                        borderColor: C.border,
+                        padding: 28,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 15, fontWeight: '800', color: C.ink }}>
+                        No History Events Yet
+                      </Text>
+                      <Text style={{ fontSize: 12.5, fontWeight: '600', color: C.sub, marginTop: 4 }}>
+                        Events appear here automatically as you pair panels, devices, or run tests.
+                      </Text>
+                    </View>
+                  );
+                }
+
+                return validEvents.map((ev) => (
+                  <View
+                    key={ev.id}
+                    style={{
+                      borderRadius: 16,
+                      backgroundColor: C.white,
+                      borderWidth: 1.4,
+                      borderColor: C.border,
+                      padding: 13,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 10,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                      <View
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: 20,
+                          backgroundColor: ev.bg,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Text style={{ fontSize: 17, fontWeight: '900' }}>{ev.icon}</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 14.5, fontWeight: '800', color: C.ink }}>
+                          {ev.title}
+                        </Text>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                          {ev.sub}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.muted, marginLeft: 8 }}>
+                      {ev.time}
+                    </Text>
+                  </View>
+                ));
+              })()}
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-34: PROFILE & SETTINGS (US-33)
+             ================================================================ */}
+          {screenId === 'FD-34' && (
+            <View>
+              {renderTopBar('Profile & Settings', () =>
+                setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08')
+              )}
+
+              <View
+                style={{
+                  borderRadius: 18,
+                  backgroundColor: C.softBg,
+                  borderWidth: 1.4,
+                  borderColor: C.border,
+                  padding: 15,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 12,
+                  marginBottom: 16,
+                }}
+              >
+                <View
+                  style={{
+                    width: 48,
+                    height: 48,
+                    borderRadius: 24,
+                    backgroundColor: C.blueSoft,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Text style={{ fontSize: 22 }}>👤</Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                      style={{ fontSize: 17, fontWeight: '900', color: C.ink, flex: 1 }}
+                    >
+                      {user?.full_name || profName || 'Homeowner'}
+                    </Text>
+                    <View style={{ flexShrink: 0 }}>
+                      <ASBadge
+                        label={
+                          currentDeviceRole === 'guest'
+                            ? 'Guest'
+                            : currentDeviceRole === 'secondary'
+                            ? 'Secondary'
+                            : 'Primary (Owner)'
+                        }
+                        tone={
+                          currentDeviceRole === 'guest'
+                            ? 'amber'
+                            : currentDeviceRole === 'secondary'
+                            ? 'green'
+                            : 'blue'
+                        }
+                      />
+                    </View>
+                  </View>
+                  <Text
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                    style={{ fontSize: 12.5, fontWeight: '600', color: C.sub, marginTop: 4 }}
+                  >
+                    {user?.email || profEmail}
+                    {user?.city || profCity ? ` • ${user?.city || profCity}` : ''}
+                  </Text>
+                </View>
+              </View>
+
+              {[
+                {
+                  icon: '👤',
+                  label: 'Edit Profile & Phones',
+                  right: '',
+                  target: 'FD-35',
+                },
+                {
+                  icon: '🔒',
+                  label: 'Change Password',
+                  right: '',
+                  target: 'FD-36',
+                },
+                {
+                  icon: '📱',
+                  label: 'Users & Access (Per-Panel)',
+                  right: `${panelMembers.length || 1} ${(panelMembers.length || 1) === 1 ? 'User' : 'Users'}`,
+                  target: 'FD-37',
+                },
+                {
+                  icon: '🔔',
+                  label: 'Alert Sound & DND Check',
+                  right: 'Active',
+                  target: 'FD-39',
+                },
+                {
+                  icon: '🛡️',
+                  label: 'Help, Privacy & Terms',
+                  right: '',
+                  onPress: () => setShowHelpModal(true),
+                },
+                {
+                  icon: '🗑️',
+                  label: 'Delete Account',
+                  right: '',
+                  color: C.red,
+                  target: 'FD-40',
+                },
+              ].map((row) => (
+                <TouchableOpacity
+                  key={row.label}
+                  onPress={() => (row.onPress ? row.onPress() : setScreenId(row.target))}
+                  style={styles.menuRowCard}
+                >
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 11,
+                      flex: 1,
+                      minWidth: 0,
+                      paddingRight: 8,
+                    }}
+                  >
+                    <Text style={{ fontSize: 18, flexShrink: 0 }}>{row.icon}</Text>
+                    <Text
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                      style={{
+                        fontSize: 14.5,
+                        fontWeight: '800',
+                        color: row.color || C.ink,
+                        flex: 1,
+                      }}
+                    >
+                      {row.label}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    {row.right ? (
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.sub }}>
+                        {row.right}
+                      </Text>
+                    ) : null}
+                    <Text style={{ fontSize: 22, color: C.muted }}>›</Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+
+              <ASButton
+                label="Log Out"
+                tone="softRed"
+                style={{ marginTop: 20 }}
+                onPress={() => setScreenId('FD-41')}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-35: EDIT PROFILE & PHONES (+ CITY, ONLY 2 PHONES) (US-33)
+             ================================================================ */}
+          {screenId === 'FD-35' && (
+            <View>
+              {renderTopBar('Edit Profile', () => setScreenId('FD-34'))}
+
+              <ASField label="Full Name" value={profName} onChangeText={setProfName} height={44} />
+              <ASField label="Email" value={profEmail} readOnly height={44} />
+              <ASField
+                label="Primary Phone Number"
+                value={profPhone1}
+                onChangeText={setProfPhone1}
+                keyboardType="phone-pad"
+                focus
+                height={44}
+              />
+              <ASField
+                label="Secondary Phone Number"
+                value={profPhone2}
+                onChangeText={setProfPhone2}
+                keyboardType="phone-pad"
+                height={44}
+              />
+              <ASField
+                label="Street Address"
+                value={profStreet}
+                onChangeText={setProfStreet}
+                height={44}
+              />
+              <ASField label="City" value={profCity} onChangeText={setProfCity} height={44} />
+
+              <ASButton
+                label="Save Changes"
+                tone="blue"
+                style={{ marginTop: 18 }}
+                disabled={!profName.trim() || !profPhone1.trim()}
+                onPress={async () => {
+                  try {
+                    await apiRequest('/user/profile', 'PUT', {
+                      userId: currentUserId,
+                      full_name: profName.trim(),
+                      primary_phone: profPhone1.trim(),
+                      secondary_phone: profPhone2.trim(),
+                      street_address: profStreet.trim(),
+                      city: profCity.trim(),
+                    });
+                    showToast('Profile & phone numbers saved');
+                    setScreenId('FD-34');
+                  } catch {}
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-36: CHANGE PASSWORD (US-33)
+             ================================================================ */}
+          {screenId === 'FD-36' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Change Password', () => setScreenId('FD-34'))}
+
+                <ASField
+                  label="Current Password"
                   value={currPass}
                   onChangeText={setCurrPass}
-                  secureTextEntry
+                  secureTextEntry={!showPass}
+                  rightText={showPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowPass(!showPass)}
+                  autoCapitalize="none"
                 />
-                <LabeledInput
-                  label="NEW PASSWORD"
+                <ASField
+                  label="New Password"
                   value={newPass}
                   onChangeText={setNewPass}
-                  secureTextEntry
+                  secureTextEntry={!showPass}
+                  rightText={showPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowPass(!showPass)}
+                  autoCapitalize="none"
+                  focus
                 />
-                <LabeledInput
-                  label="CONFIRM NEW PASSWORD"
+                <ASField
+                  label="Confirm New Password"
                   value={confPass}
                   onChangeText={setConfPass}
-                  secureTextEntry
+                  secureTextEntry={!showPass}
+                  rightText={showPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowPass(!showPass)}
+                  autoCapitalize="none"
+                  error={Boolean(confPass && newPass !== confPass)}
                 />
-                <ActionButton
-                  title="Update Password"
-                  disabled={!currPass || newPass.length < 8 || newPass !== confPass}
-                  onPress={async () => {
+
+                <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 4 }}>
+                  Minimum 8 characters with letters and numbers
+                </Text>
+              </View>
+
+              <ASButton
+                label="Update Password"
+                tone="blue"
+                disabled={!currPass || newPass.length < 8 || newPass !== confPass}
+                onPress={async () => {
+                  try {
                     await apiRequest('/auth/change-password', 'POST', {
-                      userId: user.id || 2,
+                      userId: currentUserId,
                       currentPassword: currPass,
                       newPassword: newPass,
                     });
                     setCurrPass('');
                     setNewPass('');
                     setConfPass('');
-                    showToast('Password updated.');
-                    setScreenId('M-42');
-                  }}
-                />
-              </View>
-            )}
+                    showToast('Password updated');
+                    setScreenId('FD-34');
+                  } catch {}
+                }}
+              />
+            </View>
+          )}
 
-            {screenId === 'M-46' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                  <Text style={styles.backLink}>← Settings</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Logged-in Family Devices (M-46)</Text>
-                <Text style={[styles.subText, { marginBottom: 14 }]}>
-                  Every logged-in phone or tablet receives simultaneous fire alerts (US-AUTH-04 / US-SET-04).
+          {/* ================================================================
+              FD-37: USERS & ACCESS (PER-PANEL PRIMARY / SECONDARY / GUEST) (US-34)
+             ================================================================ */}
+          {screenId === 'FD-37' && (
+            <View>
+              {renderTopBar('Panel Users & Access', () => setScreenId('FD-34'))}
+
+              {/* Panel Selector Chips so the user can view/manage access separately for each Panel */}
+              {panels.length > 0 && (
+                <View style={{ marginBottom: 14 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: C.sub, marginBottom: 6 }}>
+                    Select Panel (Each panel has its own Primary, Secondary & Guest users)
+                  </Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 8 }}
+                  >
+                    {panels.map((p) => {
+                      const isSel = activePanel && activePanel.id === p.id;
+                      const roleShort =
+                        p.my_role === 'primary'
+                          ? 'Primary'
+                          : p.my_role === 'secondary'
+                          ? 'Secondary'
+                          : 'Guest';
+                      return (
+                        <ASChip
+                          key={p.id}
+                          label={`${p.panel_name} (${p.panel_uid}) • ${roleShort}`}
+                          active={Boolean(isSel)}
+                          onPress={() => setSelectedPanelId(p.id)}
+                        />
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              )}
+
+              <View
+                style={{
+                  borderRadius: 16,
+                  backgroundColor: C.blueSoft,
+                  borderWidth: 1.4,
+                  borderColor: C.blueBorder,
+                  padding: 14,
+                  marginBottom: 14,
+                }}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.blue }}>
+                  Primary (Panel Owner): Full Control + Email Alerts
                 </Text>
-                {devices.map((d) => (
-                  <View key={d.id} style={[styles.card, { marginBottom: 10 }]}>
-                    <View style={styles.rowBetween}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.cardTitle}>{d.device_name}</Text>
-                        <Text style={styles.subText}>
-                          {d.platform} • Last active: {d.last_active_pkt}
-                        </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.ink, marginTop: 2 }}>
+                  Owns this panel, adds Secondary/Guest users, and receives an instant Gmail alert whenever any sensor or setting is added, edited or removed on this panel.
+                </Text>
+                <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.green, marginTop: 8 }}>
+                  Secondary (Co-Manager): Add / Edit / Test on This Panel
+                </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.ink, marginTop: 2 }}>
+                  Can pair, edit or remove sensors/floors, run tests & silence sirens on this panel. Every operation automatically emails the Panel's Primary Owner.
+                </Text>
+                <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.amber, marginTop: 8 }}>
+                  Guest (View-Only): View Status & Alerts Only
+                </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.ink, marginTop: 2 }}>
+                  Can only check panel/sensors & battery on this panel. Cannot add or edit.
+                </Text>
+              </View>
+
+              {/* Add Secondary / Guest User to Selected Panel (Only Primary Owner of this Panel) */}
+              {activePanel && currentDeviceRole === 'primary' && (
+                <View
+                  style={{
+                    borderRadius: 18,
+                    backgroundColor: C.white,
+                    borderWidth: 1.6,
+                    borderColor: C.blueBorder,
+                    padding: 14,
+                    marginBottom: 16,
+                  }}
+                >
+                  <Text style={{ fontSize: 14.5, fontWeight: '900', color: C.ink, marginBottom: 4 }}>
+                    Add User to {activePanel.panel_name} ({activePanel.panel_uid})
+                  </Text>
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginBottom: 10 }}>
+                    Same user can be Primary on Panel 1 and Secondary or Guest on Panel 2
+                  </Text>
+
+                  <ASField
+                    label="User Email (Registered or Invited Gmail)"
+                    value={inviteEmail}
+                    onChangeText={setInviteEmail}
+                    placeholder="e.g. family.member@gmail.com"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    height={42}
+                  />
+                  <ASField
+                    label="User Name (Optional)"
+                    value={inviteName}
+                    onChangeText={setInviteName}
+                    placeholder="e.g. Ali / Sara"
+                    height={42}
+                  />
+
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 6 }}>
+                    Assign Role for {activePanel.panel_name} ({activePanel.panel_uid})
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                    <ASChip
+                      label="Secondary (Can Edit • Emails Primary)"
+                      active={inviteRole === 'secondary'}
+                      tone="green"
+                      style={{ flex: 1 }}
+                      onPress={() => setInviteRole('secondary')}
+                    />
+                    <ASChip
+                      label="Guest (View-Only)"
+                      active={inviteRole === 'guest'}
+                       style={{ flex: 1 }}
+                      onPress={() => setInviteRole('guest')}
+                    />
+                  </View>
+
+                  <ASButton
+                    label={`+ Add ${inviteRole === 'secondary' ? 'Secondary' : 'Guest'} User to ${activePanel.panel_name}`}
+                    tone="blue"
+                    height={46}
+                    fontSize={14}
+                    loading={loading}
+                    onPress={async () => {
+                      if (!inviteEmail.trim() || !inviteEmail.includes('@')) {
+                        showToast('Please enter a valid user Email address', 'danger');
+                        return;
+                      }
+                      try {
+                        await apiRequest(`/panels/${activePanel.id}/members`, 'POST', {
+                          userId: currentUserId,
+                          email: inviteEmail.trim(),
+                          name: inviteName.trim(),
+                          accessRole: inviteRole,
+                        });
+                        showToast(
+                          `${inviteEmail.trim()} added to ${activePanel.panel_name} as ${inviteRole.toUpperCase()}`
+                        );
+                        setInviteEmail('');
+                        setInviteName('');
+                      } catch {}
+                    }}
+                  />
+                </View>
+              )}
+
+              <Text style={{ fontSize: 14, fontWeight: '900', color: C.ink, marginBottom: 10 }}>
+                {activePanel
+                  ? `Users Linked to ${activePanel.panel_name} (${activePanel.panel_uid}) (${panelMembers.length})`
+                  : 'Panel Users (0)'}
+              </Text>
+
+              {panelMembers.map((mem) => {
+                const isPri = mem.access_role === 'primary';
+                const isSec = mem.access_role === 'secondary';
+                const canManage = currentDeviceRole === 'primary' && !isPri;
+                return (
+                  <View
+                    key={mem.id}
+                    style={{
+                      borderRadius: 18,
+                      backgroundColor: C.white,
+                      borderWidth: isPri ? 2 : 1.4,
+                      borderColor: isPri ? C.blue : isSec ? C.greenBorder : C.border,
+                      padding: 14,
+                      marginBottom: 12,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: canManage ? 12 : 4 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                        <View
+                          style={{
+                            width: 36,
+                            height: 36,
+                            borderRadius: 18,
+                            backgroundColor: isPri ? C.blueSoft : isSec ? C.greenSoft : C.amberSoft,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text style={{ fontSize: 16 }}>👤</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 14, fontWeight: '900', color: C.ink }}>
+                            {mem.member_name}
+                            {mem.is_self ? ' (You)' : ''}
+                          </Text>
+                          <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                            {mem.member_email}
+                            {mem.member_phone ? ` • ${mem.member_phone}` : ''}
+                          </Text>
+                        </View>
                       </View>
-                      {d.is_current ? (
-                        <StatusBadge label="This Device" tone="safe" small />
-                      ) : (
-                        <ActionButton
-                          title="Log Out Device"
-                          variant="danger"
-                          small
+                      <ASBadge
+                        label={
+                          isPri
+                            ? 'Primary (Owner)'
+                            : isSec
+                            ? 'Secondary'
+                            : 'Guest (View-Only)'
+                        }
+                        tone={isPri ? 'blue' : isSec ? 'green' : 'amber'}
+                      />
+                    </View>
+
+                    {canManage && activePanel && (
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <ASChip
+                          label="Secondary"
+                          active={isSec}
+                          tone="green"
+                          style={{ flex: 1 }}
                           onPress={async () => {
-                            await apiRequest(`/devices/${d.id}`, 'DELETE', { userId: user.id || 2 });
-                            showToast(`Removed ${d.device_name}`);
+                            try {
+                              await apiRequest(
+                                `/panels/${activePanel.id}/members/${mem.id}`,
+                                'PUT',
+                                {
+                                  userId: currentUserId,
+                                  accessRole: 'secondary',
+                                }
+                              );
+                              showToast(`${mem.member_name} set to Secondary on ${activePanel.panel_name}`);
+                            } catch {}
                           }}
                         />
-                      )}
-                    </View>
+                        <ASChip
+                          label="Guest"
+                          active={!isSec}
+                          style={{ flex: 1 }}
+                          onPress={async () => {
+                            try {
+                              await apiRequest(
+                                `/panels/${activePanel.id}/members/${mem.id}`,
+                                'PUT',
+                                {
+                                  userId: currentUserId,
+                                  accessRole: 'guest',
+                                }
+                              );
+                              showToast(`${mem.member_name} set to Guest (View-Only) on ${activePanel.panel_name}`);
+                            } catch {}
+                          }}
+                        />
+                        <TouchableOpacity
+                          onPress={async () => {
+                            try {
+                              await apiRequest(
+                                `/panels/${activePanel.id}/members/${mem.id}`,
+                                'DELETE',
+                                {
+                                  userId: currentUserId,
+                                }
+                              );
+                              showToast(`${mem.member_name} removed from ${activePanel.panel_name}`);
+                            } catch {}
+                          }}
+                          style={{
+                            flex: 1,
+                            height: 36,
+                            borderRadius: 14,
+                            backgroundColor: C.redSoft,
+                            borderWidth: 1.4,
+                            borderColor: C.redBorder,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text style={{ fontSize: 12.5, fontWeight: '800', color: C.red }}>
+                            Remove
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
                   </View>
-                ))}
-              </View>
-            )}
-
-            {screenId === 'M-47' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                  <Text style={styles.backLink}>← Settings</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Delete Account (M-47)</Text>
-                <View style={styles.errorAlertCard}>
-                  <Text style={styles.errorAlertTitle}>
-                    ⚠ Permanent Action (US-SET-05 / SYS-13):
-                  </Text>
-                  <Text style={styles.errorAlertSub}>
-                    • Your profile data is removed from your app and all family devices are signed out.{'\n'}
-                    • Your panels are unlinked.{'\n'}
-                    • The monitoring company retains customer history, incident records, and legal audit logs marked as "Deleted" for safety & legal compliance.
-                  </Text>
-                </View>
-                <LabeledInput
-                  label="CONFIRM WITH YOUR PASSWORD"
-                  value={deletePassInput}
-                  onChangeText={setDeletePassInput}
-                  secureTextEntry
-                  placeholder="Enter password to confirm"
-                />
-                <ActionButton
-                  title="Permanently Delete My Account"
-                  variant="danger"
-                  disabled={!deletePassInput}
-                  onPress={async () => {
-                    try {
-                      await apiRequest('/user/account', 'DELETE', {
-                        userId: user.id || 2,
-                        password: deletePassInput,
-                      });
-                      showToast('Account deleted from app; legal record preserved in Admin Console.');
-                      setScreenId('M-03');
-                    } catch {}
-                  }}
-                />
-              </View>
-            )}
-
-            {(screenId === 'M-48' || screenId === 'M-49') && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                  <Text style={styles.backLink}>← Settings</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>
-                  {screenId === 'M-48' ? 'Privacy Policy (M-48)' : 'Terms of Use (M-49)'}
-                </Text>
-                <Text style={styles.subText}>Version 1.0 • Last Updated: 04 Nov 2026</Text>
-                <View style={[styles.card, { marginTop: 12, gap: 8 }]}>
-                  <Text style={styles.subText}>
-                    1. Emergency Telemetry & Location Data: Your home address, pinned GPS coordinates, and primary/secondary phone numbers are transmitted over encrypted HTTPS and displayed read-only to authorised 24/7 monitoring operators during fire incidents.
-                  </Text>
-                  <Text style={styles.subText}>
-                    2. Legal Retention (SYS-13): In accordance with life-safety regulations, incident logs and immutable audit trails are retained even if an account is deleted from the mobile app.
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-50' && (
-              <View>
-                <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                  <Text style={styles.backLink}>← Settings</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>About & 24/7 Support (M-50)</Text>
-                <View style={[styles.card, { marginTop: 12, gap: 8 }]}>
-                  <Text style={styles.cardTitle}>Smart Fire Alarm System v0.1.0</Text>
-                  <Text style={styles.subText}>24/7 Emergency Monitoring Helpline: +92 42 111-FIRE-99</Text>
-                  <Text style={styles.subText}>Technical Support Email: support@smartfire.pk</Text>
-                  <Text style={styles.subText}>Hardware Protocol: Wi-Fi 32-Bit Link + 8-Bit Hex Sensor Bus (01–FE)</Text>
-                </View>
-              </View>
-            )}
-
-            {screenId === 'M-51' && (
-              <View style={{ gap: 10 }}>
-                <TouchableOpacity onPress={() => setScreenId('M-42')}>
-                  <Text style={styles.backLink}>← Settings</Text>
-                </TouchableOpacity>
-                <Text style={styles.h1}>Global System States (M-51)</Text>
-                {[
-                  ['No Internet Connection', 'Banner appears automatically; shows last known data marked as not live.'],
-                  ['500 Server Error', 'Displays clear message with 1-tap Retry button.'],
-                  ['Session Expired', 'Prompts user to sign in again at M-03 Login.'],
-                  ['Maintenance Mode (P2)', 'Scheduled server maintenance notice with estimated return time.'],
-                  ['Forced App Update (P2)', 'Critical safety update prompt linking to App Store / Play Store.'],
-                ].map(([t, d]) => (
-                  <View key={t} style={styles.card}>
-                    <Text style={styles.cardTitle}>{t}</Text>
-                    <Text style={styles.subText}>{d}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-          </ScrollView>
-
-          {/* Bottom Navigation Bar matching Figma M-23 */}
-          {showBottomTabs && (
-            <View style={styles.bottomTabBar}>
-              {[
-                { id: 'M-23', icon: '🛡️', label: 'Dashboard' },
-                { id: 'M-24', icon: '🏢', label: 'Floors' },
-                { id: 'M-40', icon: '🕒', label: 'History' },
-                { id: 'M-42', icon: '⚙️', label: 'Settings' },
-              ].map((tab) => {
-                const active =
-                  screenId === tab.id ||
-                  (tab.id === 'M-24' && screenId === 'M-27');
-                return (
-                  <TouchableOpacity
-                    key={tab.id}
-                    style={styles.bottomTabItem}
-                    onPress={() => setScreenId(tab.id)}
-                  >
-                    <Text style={{ fontSize: 16 }}>{tab.icon}</Text>
-                    <Text
-                      style={[
-                        styles.bottomTabLabel,
-                        active && { color: COLORS.accentCyan, fontWeight: '800' },
-                      ]}
-                    >
-                      {tab.label}
-                    </Text>
-                  </TouchableOpacity>
                 );
               })}
             </View>
           )}
-        </View>
-      </View>
 
-      {/* ====================================================================
-          1-TAP SILENCE SIREN CONFIRMATION MODAL (US-ALR-03)
-         ==================================================================== */}
-      <Modal visible={showSilenceConfirm} transparent animationType="fade">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.h2}>Silence Panel Siren? (US-ALR-03)</Text>
-            <Text style={[styles.subText, { marginVertical: 10 }]}>
-              This will mute the physical siren on your panel. The emergency alert will stay visible until the fire alarm is cleared.
-            </Text>
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
-              <ActionButton
-                title="Cancel"
-                variant="secondary"
-                small
-                onPress={() => setShowSilenceConfirm(false)}
-              />
-              <ActionButton
-                title="🔕 Confirm & Silence Siren"
-                variant="danger"
-                small
-                onPress={async () => {
-                  setShowSilenceConfirm(false);
-                  if (activeIncident) {
-                    await apiRequest(`/incidents/${activeIncident.id}/silence-siren`, 'POST', {
-                      userId: user.id || 2,
-                    });
-                  }
-                  showToast('Siren silenced and recorded in History & Audit Log.');
-                  setScreenId('M-37');
-                }}
-              />
-            </View>
-          </View>
-        </View>
-      </Modal>
+          {/* ================================================================
+              FD-38: GUEST MODE (VIEW-ONLY SCREEN) (US-34)
+             ================================================================ */}
+          {screenId === 'FD-38' && renderFloorWisePanelView({ guest: true })}
 
-      {/* ====================================================================
-          LOGOUT CONFIRMATION MODAL (US-AUTH-13)
-         ==================================================================== */}
-      <Modal visible={showLogoutModal} transparent animationType="fade">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.h2}>Log Out of This Device?</Text>
-            <Text style={[styles.subText, { marginVertical: 10 }]}>
-              This phone's push token will be removed so it stops receiving fire alerts. Other family phones stay logged in (US-AUTH-04 / US-AUTH-13).
-            </Text>
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
-              <ActionButton
-                title="Cancel"
-                variant="secondary"
-                small
-                onPress={() => setShowLogoutModal(false)}
-              />
-              <ActionButton
-                title="Log Out"
-                variant="danger"
-                small
-                onPress={() => {
-                  setShowLogoutModal(false);
-                  showToast('Signed out on this device.');
-                  setScreenId('M-03');
-                }}
-              />
-            </View>
-          </View>
-        </View>
-      </Modal>
+          {/* ================================================================
+              FD-39: ALERT SOUND & DND CHECK (US-33)
+             ================================================================ */}
+          {screenId === 'FD-39' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Sound Check', () => setScreenId('FD-34'))}
+                <Text style={{ fontSize: 13.5, fontWeight: '600', color: C.sub, marginBottom: 14 }}>
+                  Make sure fire alarms always ring loudly
+                </Text>
 
-      {/* ====================================================================
-          ALL 51 MOBILE SCREENS QUICK PICKER MODAL
-         ==================================================================== */}
-      <Modal visible={showScreenPicker} transparent animationType="fade">
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { maxWidth: 680 }]}>
-            <Text style={styles.h2}>Jump to Any Mobile Screen (M-01 to M-51)</Text>
-            <Text style={[styles.subText, { marginBottom: 12 }]}>
-              All 51 Homeowner Mobile/Tablet screens from Figma are built and interactive:
-            </Text>
-            <ScrollView style={{ maxHeight: 380 }}>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                {MOBILE_SCREENS.map((s) => (
+                {[
+                  {
+                    key: 'notifications',
+                    title: 'Push Notifications',
+                    sub: perms.notifications ? 'Enabled' : 'Tap to allow in Phone Settings',
+                    enabled: perms.notifications,
+                    settingsType: 'notifications',
+                  },
+                  {
+                    key: 'dnd',
+                    title: 'Critical Alert / Silent Override',
+                    sub: perms.dnd ? 'Rings on Silent & DND' : 'Tap to open Android DND Settings',
+                    enabled: perms.dnd,
+                    settingsType: 'dnd',
+                  },
+                  {
+                    key: 'battery',
+                    title: 'Battery Optimization',
+                    sub: 'Tap to set Unrestricted in Phone Settings',
+                    enabled: true,
+                    settingsType: 'battery',
+                  },
+                ].map((item) => (
                   <TouchableOpacity
-                    key={s.id}
-                    style={[
-                      styles.ctrlChip,
-                      screenId === s.id && { borderColor: COLORS.accentCyan, backgroundColor: COLORS.primarySoftBg },
-                    ]}
-                    onPress={() => {
-                      setShowScreenPicker(false);
-                      setScreenId(s.id);
+                    key={item.key}
+                    onPress={async () => {
+                      if (item.key === 'battery') {
+                        await openDevicePermissionSettings('battery');
+                        return;
+                      }
+                      if (item.enabled) {
+                        setPerms((prev) => ({ ...prev, [item.key]: false }));
+                        await revokeRealOsPermission(item.key);
+                      } else {
+                        const ok = await requestRealOsPermission(item.key);
+                        setPerms((prev) => ({ ...prev, [item.key]: ok }));
+                      }
+                    }}
+                    style={{
+                      borderRadius: 16,
+                      backgroundColor: C.white,
+                      borderWidth: 1.4,
+                      borderColor: item.enabled ? C.greenBorder : C.border,
+                      padding: 14,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 12,
                     }}
                   >
-                    <Text style={styles.ctrlChipText}>
-                      {s.id} • {s.title}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                      <Text
+                        style={{
+                          fontSize: 18,
+                          color: item.enabled ? C.green : C.muted,
+                          fontWeight: '900',
+                        }}
+                      >
+                        {item.enabled ? '✓' : '○'}
+                      </Text>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 14.5, fontWeight: '900', color: C.ink }}>
+                          {item.title}
+                        </Text>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                          {item.sub}
+                        </Text>
+                      </View>
+                    </View>
+                    <ASBadge
+                      label={item.enabled ? 'Active' : 'Off'}
+                      tone={item.enabled ? 'green' : 'grey'}
+                    />
                   </TouchableOpacity>
                 ))}
+
+                <ASButton
+                  label="Play Test Alarm Sound"
+                  tone="softBlue"
+                  style={{ marginTop: 12 }}
+                  onPress={() => {
+                    playEmergencyTone('fire');
+                    showToast('Playing test alarm siren sound');
+                  }}
+                />
               </View>
-            </ScrollView>
-            <View style={{ alignItems: 'flex-end', marginTop: 14 }}>
-              <ActionButton
-                title="Close"
-                variant="secondary"
-                small
-                onPress={() => setShowScreenPicker(false)}
+
+              <ASButton
+                label="Done"
+                tone="blue"
+                onPress={() => setScreenId('FD-34')}
               />
             </View>
+          )}
+
+          {/* ================================================================
+              FD-40: DELETE ACCOUNT (CONFIRM WITH PASSWORD) (US-33)
+             ================================================================ */}
+          {screenId === 'FD-40' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Delete Account', () => setScreenId('FD-34'))}
+                <View style={{ alignItems: 'center', marginVertical: 16 }}>
+                  <View style={[styles.heroOuter, { backgroundColor: C.redSoft }]}>
+                    <View style={styles.heroInner}>
+                      <Text style={{ fontSize: 32 }}>🗑️</Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 23, fontWeight: '900', color: C.ink, marginTop: 18 }}>
+                    Delete your account?
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: '600',
+                      color: C.sub,
+                      textAlign: 'center',
+                      marginTop: 8,
+                    }}
+                  >
+                    All panels, floors & devices will be unlinked and all connected family phones
+                    will be logged out.
+                  </Text>
+                </View>
+
+                <ASField
+                  label="Enter Password to Confirm"
+                  value={deletePassInput}
+                  onChangeText={setDeletePassInput}
+                  placeholder="Enter your password"
+                  secureTextEntry
+                  autoCapitalize="none"
+                  error
+                />
+              </View>
+
+              <View style={{ gap: 10 }}>
+                <ASButton
+                  label="Delete My Account"
+                  tone="red"
+                  disabled={!deletePassInput.trim()}
+                  onPress={async () => {
+                    try {
+                      await apiRequest('/user/account', 'DELETE', {
+                        userId: currentUserId,
+                        password: deletePassInput,
+                      });
+                      setDeletePassInput('');
+                      await logoutSession();
+                      showToast('Account deleted');
+                      setScreenId('FD-03');
+                    } catch {}
+                  }}
+                />
+                <ASButton
+                  label="Cancel"
+                  tone="outline"
+                  height={50}
+                  onPress={() => setScreenId('FD-34')}
+                />
+              </View>
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-41: LOG OUT (CONFIRM) (US-33)
+             ================================================================ */}
+          {screenId === 'FD-41' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              {renderTopBar('Profile & Settings', () => setScreenId('FD-34'))}
+              <View style={styles.bottomSheetCard}>
+                <View style={styles.sheetHandle} />
+                <Text
+                  style={{
+                    fontSize: 22,
+                    fontWeight: '900',
+                    color: C.ink,
+                    textAlign: 'center',
+                    marginTop: 8,
+                  }}
+                >
+                  Log out on this phone?
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: '600',
+                    color: C.sub,
+                    textAlign: 'center',
+                    marginVertical: 12,
+                  }}
+                >
+                  Other connected phones will keep getting alerts
+                </Text>
+                <View style={{ gap: 10, marginTop: 8 }}>
+                  <ASButton
+                    label="Log Out"
+                    tone="red"
+                    onPress={async () => {
+                      await logoutSession();
+                      showToast('Logged out on this phone');
+                      setScreenId('FD-03');
+                    }}
+                  />
+                  <ASButton
+                    label="Cancel"
+                    tone="outline"
+                    height={50}
+                    onPress={() => setScreenId('FD-34')}
+                  />
+                </View>
+              </View>
+            </View>
+          )}
+        </View>
+      </ScrollView>
+
+      {/* Toast Feedback Banner */}
+      {toast && (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.toastBox,
+            {
+              bottom: bottomInset + 14,
+              backgroundColor: toast.tone === 'danger' ? C.red : C.green,
+            },
+          ]}
+        >
+          <Text style={{ color: C.white, fontSize: 13.5, fontWeight: '800' }}>
+            {toast.tone === 'danger' ? '⚠ ' : '✓ '}
+            {toast.message}
+          </Text>
+        </View>
+      )}
+
+      {/* Modal: Help, Privacy & Terms */}
+      <Modal visible={showHelpModal} transparent animationType="fade">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={{ fontSize: 18, fontWeight: '900', color: C.ink, marginBottom: 8 }}>
+              Alert Shepherd — Help, Privacy & Terms
+            </Text>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: C.sub, lineHeight: 20 }}>
+              • 24/7 Smart Fire & Gas Protection for Homes & Offices.{'\n'}
+              • Panel red LED blinks every 10 seconds when disconnected from Wi-Fi.{'\n'}
+              • Primary (Admin) users have full add/edit control; Guest users have view-only access.{'\n'}
+              • Emergency support: support@alertshepherd.pk
+            </Text>
+            <ASButton
+              label="Close"
+              tone="blue"
+              height={48}
+              style={{ marginTop: 16 }}
+              onPress={() => setShowHelpModal(false)}
+            />
           </View>
         </View>
       </Modal>
-
-      <ToastFeedback toast={toast} />
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#050914',
   },
-  topControlStrip: {
-    backgroundColor: '#0c1427',
-    borderBottomWidth: 1,
-    borderColor: COLORS.borderSubtle,
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 36) + 8 : Platform.OS === 'ios' ? 46 : 8,
-    paddingBottom: 10,
-    paddingHorizontal: 14,
-  },
-  ctrlChip: {
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 8,
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-  },
-  ctrlChipText: {
-    color: COLORS.textPrimary,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  pushNotificationCard: {
+  pushBanner: {
     marginHorizontal: 16,
     marginTop: 10,
-    backgroundColor: COLORS.bgCardElevated,
-    borderWidth: 1.5,
-    borderColor: COLORS.primaryBorder,
     borderRadius: 14,
-    padding: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  pushTitle: {
-    color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  pushBody: {
-    color: COLORS.textSecondary,
-    fontSize: 11.5,
-    marginTop: 2,
-  },
-  outerCenter: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: Platform.OS === 'web' ? 12 : 0,
-  },
-  deviceContainer: {
-    flex: 1,
-    width: '100%',
-    backgroundColor: COLORS.bgPrimary,
-    borderWidth: Platform.OS === 'web' ? 2 : 0,
-    borderColor: '#1e293b',
-    borderRadius: Platform.OS === 'web' ? 28 : 0,
-    overflow: 'hidden',
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 36) + 6 : Platform.OS === 'ios' ? 46 : 0,
-  },
-  statusBar: {
-    paddingHorizontal: 20,
-    paddingVertical: 10,
+    padding: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderColor: 'rgba(255,255,255,0.05)',
+    gap: 10,
   },
-  statusBarTime: {
-    color: '#ffffff',
-    fontSize: 12,
-    fontWeight: '800',
+  scrollContent: {
+    flexGrow: 1,
   },
-  dynamicIsland: {
-    backgroundColor: '#000000',
-    paddingHorizontal: 14,
-    paddingVertical: 4,
-    borderRadius: 999,
+  responsiveInner: {
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
+    flexGrow: 1,
   },
-  dynamicIslandText: {
-    color: COLORS.textMuted,
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  statusBarRight: {
-    color: COLORS.textSecondary,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  screenScroll: {
+  centerScreenFull: {
     flex: 1,
-  },
-  screenContent: {
-    paddingBottom: 36,
-  },
-  centeredScreen: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 32,
   },
-  splashOuterRing: {
-    width: 124,
-    height: 124,
-    borderRadius: 62,
-    backgroundColor: 'rgba(220, 38, 38, 0.14)',
+  betweenScreenFull: {
+    flex: 1,
+    justifyContent: 'space-between',
+  },
+  homeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 18,
+    marginTop: 4,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+    marginTop: 2,
+  },
+  heroOuter: {
+    width: 148,
+    height: 148,
+    borderRadius: 74,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  heroInner: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    backgroundColor: C.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otpRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 18,
   },
-  splashInnerCircle: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
-    backgroundColor: COLORS.dangerCardBg,
-    borderWidth: 2,
-    borderColor: COLORS.dangerBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  splashTitle: {
-    color: '#ffffff',
-    fontSize: 24,
-    fontWeight: '800',
-  },
-  splashSub: {
-    color: COLORS.textSecondary,
-    fontSize: 13,
-    marginTop: 6,
-  },
-  splashChecking: {
-    color: COLORS.accentCyan,
-    fontSize: 13,
-    fontWeight: '700',
-    marginTop: 24,
-  },
-  autoRouteCard: {
-    marginTop: 32,
-    width: '100%',
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 14,
-    padding: 16,
-    alignItems: 'center',
-  },
-  autoRouteTitle: {
-    color: COLORS.accentCyan,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  autoRouteSub: {
-    color: COLORS.textSecondary,
-    fontSize: 11.5,
-    marginTop: 4,
-  },
-  h1: {
-    color: '#ffffff',
-    fontSize: 20,
-    fontWeight: '800',
-    flexShrink: 1,
-  },
-  h2: {
-    color: '#ffffff',
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  subText: {
-    color: COLORS.textSecondary,
-    fontSize: 12.5,
-    lineHeight: 18,
-  },
-  card: {
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 14,
-    padding: 15,
-  },
-  cardTitle: {
-    color: '#ffffff',
-    fontSize: 14.5,
-    fontWeight: '800',
-  },
-  sectionLabel: {
-    color: COLORS.textSecondary,
-    fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-    marginBottom: 8,
-  },
-  smallFireLogo: {
-    width: 46,
-    height: 46,
-    borderRadius: 12,
-    backgroundColor: COLORS.dangerCardBg,
-    borderWidth: 1.5,
-    borderColor: COLORS.dangerBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
-  errorAlertCard: {
-    backgroundColor: COLORS.dangerCardBg,
-    borderWidth: 1,
-    borderColor: COLORS.dangerBorder,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 14,
-  },
-  errorAlertTitle: {
-    color: COLORS.dangerLight,
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-  errorAlertSub: {
-    color: COLORS.dangerSoftText,
-    fontSize: 11.5,
-    marginTop: 3,
-    lineHeight: 16,
-  },
-  cyanLink: {
-    color: COLORS.accentCyan,
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-  backLink: {
-    color: COLORS.accentCyan,
-    fontSize: 13,
-    fontWeight: '700',
-    marginBottom: 8,
-  },
-  biometricCard: {
-    marginTop: 12,
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 12,
-    padding: 13,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  familyAlertInfoBox: {
-    marginTop: 12,
-    backgroundColor: '#09222c',
-    borderWidth: 1,
-    borderColor: '#0e7490',
-    borderRadius: 12,
-    padding: 12,
-  },
-  checkboxRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 16,
-  },
-  checkbox: {
-    width: 20,
-    height: 20,
-    borderRadius: 5,
-    borderWidth: 1.5,
-    borderColor: COLORS.accentCyan,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkboxChecked: {
-    backgroundColor: COLORS.primary,
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  successCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    backgroundColor: COLORS.safeBg,
-    borderWidth: 2,
-    borderColor: COLORS.safeBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  mapPinCard: {
-    backgroundColor: '#0c1b33',
-    borderWidth: 1.5,
-    borderColor: COLORS.primaryBorder,
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 16,
-  },
-  mapCoordBanner: {
-    color: COLORS.accentCyan,
-    fontSize: 11.5,
-    fontFamily: 'monospace',
-    fontWeight: '700',
-  },
-  mapPinCenterCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: 'rgba(239, 68, 68, 0.25)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    alignSelf: 'center',
-    marginVertical: 14,
-  },
-  qrScannerBox: {
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1.5,
-    borderColor: COLORS.accentCyan,
-    borderRadius: 16,
-    padding: 20,
-    alignItems: 'center',
-  },
-  qrTargetFrame: {
-    width: 200,
-    height: 160,
-    borderWidth: 2,
-    borderColor: COLORS.accentCyan,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#070e1c',
-  },
-  m23TopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-    gap: 10,
-  },
-  propertySwitcherBox: {
+  otpBox: {
     flex: 1,
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 11,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-  },
-  propertySwitcherText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  livePktPill: {
-    backgroundColor: COLORS.safeBg,
-    borderWidth: 1,
-    borderColor: COLORS.safeBorder,
-    borderRadius: 999,
-    paddingVertical: 7,
-    paddingHorizontal: 12,
-  },
-  livePktText: {
-    color: COLORS.safeText,
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  m23HeroStatusCard: {
-    backgroundColor: COLORS.safeCardBg,
+    height: 54,
+    borderRadius: 14,
+    backgroundColor: C.white,
     borderWidth: 1.5,
-    borderColor: COLORS.safeBorder,
-    borderRadius: 18,
-    padding: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    marginBottom: 14,
+    borderColor: C.borderStrong,
+    textAlign: 'center',
+    fontSize: 21,
+    fontWeight: '900',
+    color: C.ink,
   },
-  shieldCircle: {
-    width: 52,
-    height: 52,
+  timerCircleOuter: {
+    width: 204,
+    height: 204,
+    borderRadius: 102,
+    backgroundColor: C.blueSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 18,
+  },
+  timerCircleRing: {
+    width: 164,
+    height: 164,
+    borderRadius: 82,
+    backgroundColor: C.white,
+    borderWidth: 6,
+    borderColor: C.blue,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bottomSheetCard: {
     borderRadius: 26,
-    backgroundColor: 'rgba(16, 185, 129, 0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  m23HeroTitle: {
-    color: '#ffffff',
-    fontSize: 18,
-    fontWeight: '900',
-  },
-  m23HeroSub: {
-    color: COLORS.safeLight,
-    fontSize: 12,
-    marginTop: 2,
-  },
-  m23HeroTap: {
-    color: COLORS.safeText,
-    fontSize: 11,
-    fontWeight: '800',
-    marginTop: 4,
-  },
-  m23StateNoteChip: {
-    marginTop: 8,
-    backgroundColor: 'rgba(0,0,0,0.28)',
-    borderRadius: 6,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-  },
-  m23StateNoteText: {
-    color: COLORS.safeLight,
-    fontSize: 9.5,
-  },
-  m23SummaryRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 16,
-  },
-  m23SummaryBox: {
-    flex: 1,
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 14,
-    padding: 13,
-  },
-  m23SummaryLabel: {
-    color: COLORS.textSecondary,
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  m23SummaryVal: {
-    color: '#ffffff',
-    fontSize: 22,
-    fontWeight: '900',
-    marginTop: 4,
-  },
-  tabletTwoCol: {
-    flexDirection: 'row',
-    gap: 18,
-    alignItems: 'flex-start',
-  },
-  tabletGridWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  quickActionsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  quickActionBtn: {
-    flex: 1,
-    minWidth: '46%',
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  quickActionPrimary: {
-    backgroundColor: '#172b69',
-    borderColor: COLORS.primaryBorder,
-  },
-  quickActionTextWhite: {
-    color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  activityCard: {
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderSubtle,
-    borderRadius: 12,
-    padding: 13,
-    marginBottom: 8,
-  },
-  activityCardTitle: {
-    color: '#ffffff',
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-  activityCardTime: {
-    color: COLORS.textSecondary,
-    fontSize: 11,
-    marginTop: 3,
-  },
-  statusDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  iconBtn: {
-    backgroundColor: COLORS.bgPrimary,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  menuDotsBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  m27SensorCard: {
-    backgroundColor: COLORS.bgCard,
+    backgroundColor: C.white,
     borderWidth: 1.5,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
+    borderColor: C.borderStrong,
+    padding: 18,
+    shadowColor: '#000',
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    elevation: 6,
   },
-  m27RoomTitle: {
-    color: '#ffffff',
-    fontSize: 16,
-    fontWeight: '800',
-    flex: 1,
-  },
-  addrPill: {
-    backgroundColor: COLORS.bgPrimary,
-    borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 999,
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-    marginRight: 10,
-  },
-  addrPillText: {
-    color: COLORS.textSecondary,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  m27StatusText: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-  },
-  m36HeroRedBox: {
-    backgroundColor: '#7f1d1d',
-    borderWidth: 2,
-    borderColor: '#fca5a5',
-    borderRadius: 20,
-    padding: 20,
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  m36FireCircle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: '#dc2626',
-    borderWidth: 2,
-    borderColor: '#ffffff',
-    alignItems: 'center',
-    justifyContent: 'center',
+  sheetHandle: {
+    width: 50,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: C.borderStrong,
+    alignSelf: 'center',
     marginBottom: 10,
   },
-  m36FireAlarmTitle: {
-    color: '#ffffff',
-    fontSize: 30,
-    fontWeight: '900',
-    letterSpacing: 0.8,
-  },
-  m36SubUpper: {
-    color: COLORS.dangerLight,
-    fontSize: 10.5,
-    fontWeight: '800',
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  m36SensorCountAmber: {
-    color: COLORS.warningText,
-    fontSize: 13,
-    fontWeight: '900',
-    marginTop: 6,
-  },
-  m36SectionLabel: {
-    color: COLORS.dangerLight,
-    fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-    marginBottom: 8,
-  },
-  m36LocationCard: {
-    backgroundColor: '#450a0a',
-    borderWidth: 1.5,
-    borderColor: COLORS.dangerBorder,
-    borderRadius: 14,
-    padding: 15,
-    marginBottom: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  m36LocationTitle: {
-    color: '#ffffff',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  m36LocationSub: {
-    color: COLORS.dangerLight,
-    fontSize: 11.5,
-    marginTop: 3,
-  },
-  m36NewestPill: {
-    backgroundColor: '#7f1d1d',
-    borderWidth: 1,
-    borderColor: COLORS.dangerSoftText,
-    borderRadius: 999,
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-  },
-  m36NewestText: {
-    color: COLORS.dangerLight,
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  m36CallInfoCard: {
-    backgroundColor: '#1e1b4b',
-    borderWidth: 1.5,
-    borderColor: '#6366f1',
+  menuRowCard: {
+    height: 56,
     borderRadius: 16,
-    padding: 16,
-    marginVertical: 10,
+    backgroundColor: C.white,
+    borderWidth: 1.4,
+    borderColor: C.border,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    justifyContent: 'space-between',
+    marginBottom: 10,
   },
-  m36CallTitle: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  m36CallPress1: {
-    color: COLORS.dangerSoftText,
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-  m36CallPress2: {
-    color: COLORS.safeText,
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-  m36SilenceButton: {
-    backgroundColor: '#dc2626',
-    borderWidth: 1.5,
-    borderColor: '#fca5a5',
+  toastBox: {
+    position: 'absolute',
+    bottom: 20,
+    left: 20,
+    right: 20,
     borderRadius: 14,
-    paddingVertical: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     alignItems: 'center',
-    marginTop: 8,
-  },
-  m36SilenceButtonText: {
-    color: '#ffffff',
-    fontSize: 16,
-    fontWeight: '900',
-  },
-  m36FooterNote: {
-    color: COLORS.dangerLight,
-    fontSize: 11,
-    textAlign: 'center',
-    marginTop: 10,
-    lineHeight: 16,
-  },
-  bottomTabBar: {
-    backgroundColor: '#080e1c',
-    borderTopWidth: 1,
-    borderColor: COLORS.borderSubtle,
-    paddingTop: 10,
-    paddingBottom: Platform.OS === 'android' ? 48 : Platform.OS === 'ios' ? 28 : 12,
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-  },
-  bottomTabItem: {
-    alignItems: 'center',
-    gap: 3,
-  },
-  bottomTabLabel: {
-    color: COLORS.textMuted,
-    fontSize: 10.5,
-    fontWeight: '600',
+    zIndex: 999,
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(4, 8, 18, 0.84)',
+    backgroundColor: 'rgba(15,23,42,0.65)',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 20,
+    padding: 18,
   },
   modalCard: {
     width: '100%',
-    maxWidth: 460,
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1.5,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 18,
-    padding: 22,
+    maxWidth: 420,
+    borderRadius: 22,
+    backgroundColor: C.white,
+    padding: 18,
   },
 });

@@ -262,6 +262,26 @@
         return dims;
       }
 
+      window.process = window.process || { env: {} };
+
+      const ActivityIndicator = () => React.createElement('span', null, '...');
+      const KeyboardAvoidingView = View;
+      const AppState = {
+        currentState: 'active',
+        addEventListener: () => ({ remove: () => {} }),
+      };
+      const Switch = ({ value, onValueChange }) =>
+        React.createElement('input', {
+          type: 'checkbox',
+          checked: !!value,
+          onChange: (e) => onValueChange && onValueChange(e.target.checked),
+        });
+      const Linking = {
+        openURL: (url) => window.open(url, '_blank'),
+        openSettings: () => {},
+        sendIntent: () => Promise.resolve(),
+      };
+
       window.__RN_WEB_SHIM__ = {
         View,
         SafeAreaView,
@@ -271,6 +291,12 @@
         TextInput,
         Modal,
         StatusBar,
+        ActivityIndicator,
+        KeyboardAvoidingView,
+        AppState,
+        Switch,
+        Linking,
+        NativeModules: {},
         StyleSheet: { create: (s) => s },
         Platform: { OS: 'web', select: (obj) => obj.web ?? obj.default },
         useWindowDimensions,
@@ -282,9 +308,27 @@
     // Dynamically load and transpile the exact React Native source modules in order
     (async function bootReactNativeWebApp() {
       try {
+        const jsxShim = (type, props, key) => {
+          const { children, ...rest } = props || {};
+          if (key !== undefined) rest.key = key;
+          return Array.isArray(children)
+            ? window.React.createElement(type, rest, ...children)
+            : window.React.createElement(type, rest, children);
+        };
+
         const moduleRegistry = {
           react: window.React,
+          'react/jsx-runtime': {
+            jsx: jsxShim,
+            jsxs: jsxShim,
+            Fragment: window.React.Fragment,
+          },
           'react-native': window.__RN_WEB_SHIM__,
+          'expo-constants': { default: {}, expoConfig: {} },
+          'expo-file-system': { File: function () {}, Paths: {} },
+          'expo-camera': { Camera: {}, CameraView: window.__RN_WEB_SHIM__.View, useCameraPermissions: () => [{ granted: false }, () => {}] },
+          'expo-location': {},
+          'react-native-webview': { WebView: window.__RN_WEB_SHIM__.View },
         };
 
         const files = [
@@ -293,6 +337,7 @@
           { id: 'AppContext', path: '/frontend/src/context/AppContext.js' },
           { id: 'SharedUI', path: '/frontend/src/components/SharedUI.js' },
           { id: 'AdminConsoleApp', path: '/frontend/src/admin/AdminConsoleApp.js' },
+          { id: 'NativeHardwareWidgets', path: '/frontend/src/mobile/NativeHardwareWidgets.js' },
           { id: 'MobileUserApp', path: '/frontend/src/mobile/MobileUserApp.js' },
           { id: 'App', path: '/frontend/App.js' },
         ];
@@ -308,10 +353,9 @@
           const res = await fetch(f.path);
           if (!res.ok) throw new Error('Failed to fetch ' + f.path + ' (' + res.status + ')');
           const code = await res.text();
-          // Use presets: ['react'] + plugins: ['transform-modules-commonjs']
-          // so native ES2022 async/await runs directly without regeneratorRuntime
+          // Use classic React runtime + transform-modules-commonjs
           const compiled = window.Babel.transform(code, {
-            presets: ['react'],
+            presets: [['react', { runtime: 'classic' }]],
             plugins: ['transform-modules-commonjs'],
             filename: f.path,
           }).code;

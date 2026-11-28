@@ -10,7 +10,12 @@
       "supportsTablet": true,
       "bundleIdentifier": "pk.smartfire.app",
       "infoPlist": {
-        "UIBackgroundModes": ["remote-notification", "audio"]
+        "UIBackgroundModes": [
+          "remote-notification",
+          "audio"
+        ],
+        "NSCameraUsageDescription": "Alert Shepherd uses your camera to scan the QR code on your fire alarm panel.",
+        "NSLocationWhenInUseUsageDescription": "Alert Shepherd uses your location to pin your panel street address on the map."
       }
     },
     "android": {
@@ -29,6 +34,11 @@
       "bundler": "metro",
       "name": "Smart Fire Alarm — Admin Monitoring Console",
       "backgroundColor": "#080d1a"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "557bd9d8-312c-488a-81c8-133b7bf565b5"
+      }
     }
   }
 }

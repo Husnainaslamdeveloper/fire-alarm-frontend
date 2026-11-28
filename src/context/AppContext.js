@@ -3,18 +3,121 @@
 // Connects React Native (Expo Go Android/iOS, Tablet, Web) to Node.js + SQL Backend
 // ============================================================================
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { Platform } from 'react-native';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { Platform, NativeModules } from 'react-native';
+import Constants from 'expo-constants';
+
+const SESSION_FILENAME = 'alert_shepherd_session.json';
+const WEB_SESSION_KEY = 'alert_shepherd_session_v1';
+
+async function loadSavedSession() {
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(WEB_SESSION_KEY);
+      return raw ? JSON.parse(raw) : null;
+    }
+    const { File, Paths } = require('expo-file-system');
+    const sessionFile = new File(Paths.document, SESSION_FILENAME);
+    if (!sessionFile.exists) return null;
+    const raw = await sessionFile.text();
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSessionToDisk(userId, panelId = null) {
+  try {
+    const payload = JSON.stringify({ userId: Number(userId), panelId: panelId ? Number(panelId) : null });
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(WEB_SESSION_KEY, payload);
+      return;
+    }
+    const { File, Paths } = require('expo-file-system');
+    const sessionFile = new File(Paths.document, SESSION_FILENAME);
+    sessionFile.write(payload);
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+async function clearSessionFromDisk() {
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(WEB_SESSION_KEY);
+      return;
+    }
+    const { File, Paths } = require('expo-file-system');
+    const sessionFile = new File(Paths.document, SESSION_FILENAME);
+    if (sessionFile.exists) {
+      sessionFile.delete();
+    }
+  } catch {
+    // Ignore storage clear errors
+  }
+}
+
+function extractLanHostFromExpo() {
+  try {
+    const candidates = [
+      Constants?.expoConfig?.hostUri,
+      Constants?.manifest2?.extra?.expoGo?.debuggerHost,
+      Constants?.manifest?.debuggerHost,
+      NativeModules?.SourceCode?.scriptURL,
+    ].filter(Boolean);
+
+    const ipv4Regex = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+    for (const raw of candidates) {
+      const cleaned = String(raw).replace(/^https?:\/\//i, '').replace(/^exp:\/\//i, '');
+      const host = cleaned.split('/')[0].split(':')[0].trim();
+      if (host && host !== 'localhost' && host !== '127.0.0.1' && ipv4Regex.test(host)) {
+        return host;
+      }
+    }
+  } catch {
+    // Fallback to env/default
+  }
+  return null;
+}
 
 function resolveApiBaseUrl() {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.hostname) {
-    return `http://${window.location.hostname}:4000/api`;
+    if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+      if (!window.location.port || window.location.port === '80' || window.location.port === '443') {
+        return `${window.location.origin}/api`;
+      }
+      return `${window.location.protocol}//${window.location.hostname}:4000/api`;
+    }
+    return process.env.EXPO_PUBLIC_WEB_API_URL || `http://${window.location.hostname}:4000/api`;
   }
-  // Physical phone on Expo Go over Wi-Fi LAN (PC IP: 192.168.10.31)
-  return 'http://192.168.10.31:4000/api';
+  if (process.env.EXPO_PUBLIC_API_URL) {
+    return process.env.EXPO_PUBLIC_API_URL;
+  }
+  // Auto-detect PC LAN IP from active Expo Go / Metro host so Wi-Fi IP changes never break API calls
+  const metroHost = extractLanHostFromExpo();
+  if (metroHost) {
+    return `http://${metroHost}:4000/api`;
+  }
+  // Fallback to live HTTPS cloud server
+  return 'https://api.alertshepherd.com/api';
 }
 
+const POLL_INTERVAL_MS = Number(process.env.EXPO_PUBLIC_POLL_INTERVAL_MS || 2000);
+
 const DEFAULT_API_BASE = resolveApiBaseUrl();
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller ? controller.signal : options.signal,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const AppContext = createContext(null);
 
@@ -51,9 +154,10 @@ export function AppProvider({ children }) {
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState(null);
 
-  // Selected User ID & Panel ID for Homeowner App
-  const [currentUserId, setCurrentUserId] = useState(2);
-  const [selectedPanelId, setSelectedPanelId] = useState(1);
+  // Selected User ID & Panel ID for Homeowner App (Restored from permanent device session on launch)
+  const [currentUserId, setCurrentUserId] = useState(Platform.OS === 'web' ? 2 : null);
+  const [selectedPanelId, setSelectedPanelIdState] = useState(Platform.OS === 'web' ? 1 : null);
+  const [sessionReady, setSessionReady] = useState(Platform.OS === 'web');
 
   // Bootstrapped SQL Data
   const [mobileData, setMobileData] = useState(null);
@@ -62,6 +166,94 @@ export function AppProvider({ children }) {
   // Active Push Notification Banner on Mobile (N-01..N-05)
   const [activePushBanner, setActivePushBanner] = useState(null);
 
+  // Real-Time Bidirectional WebSocket state (Panel <-> Server <-> Mobile App)
+  const [wsConnected, setWsConnected] = useState(false);
+  const [lastWsEvent, setLastWsEvent] = useState(null);
+  const wsRef = useRef(null);
+
+  const sendWsCommand = useCallback((cmdPayload) => {
+    const sock = wsRef.current;
+    if (sock && sock.readyState === 1) {
+      try {
+        sock.send(JSON.stringify(cmdPayload));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }, []);
+
+  const setSelectedPanelId = useCallback((pid) => {
+    setSelectedPanelIdState(pid);
+    if (Platform.OS !== 'web' && currentUserId) {
+      saveSessionToDisk(currentUserId, pid);
+    }
+  }, [currentUserId]);
+
+  const loginSession = useCallback(async (uid, pid = null) => {
+    setCurrentUserId(uid);
+    setSelectedPanelIdState(pid);
+    await saveSessionToDisk(uid, pid);
+  }, []);
+
+  const logoutSession = useCallback(async () => {
+    setCurrentUserId(null);
+    setSelectedPanelIdState(null);
+    setMobileData(null);
+    await clearSessionFromDisk();
+  }, []);
+
+  // Restore forever-login session on Mobile boot (with 4s timeout so Splash never hangs)
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let mounted = true;
+    (async () => {
+      const saved = await loadSavedSession();
+      if (!mounted) return;
+      if (saved?.userId) {
+        try {
+          const res = await fetchWithTimeout(
+            `${apiBase}/mobile/bootstrap?userId=${saved.userId}${saved.panelId ? `&panelId=${saved.panelId}` : ''}`,
+            {},
+            4000
+          );
+          if (res.ok) {
+            const mJson = await res.json();
+            if (mounted && mJson?.user && mJson.user.account_status !== 'Deleted') {
+              setCurrentUserId(saved.userId);
+              setSelectedPanelIdState(saved.panelId || mJson.activePanel?.id || null);
+              setMobileData(mJson);
+              setServerConnected(true);
+            } else if (mounted) {
+              await clearSessionFromDisk();
+            }
+          } else if (res.status === 404 && mounted) {
+            await clearSessionFromDisk();
+          }
+        } catch {
+          if (mounted) {
+            setCurrentUserId(saved.userId);
+            setSelectedPanelIdState(saved.panelId || null);
+            setServerConnected(false);
+          }
+        }
+      } else {
+        // Quick reachability check on boot
+        try {
+          const hRes = await fetchWithTimeout(`${apiBase}/health`, {}, 3500);
+          if (mounted) setServerConnected(hRes.ok);
+        } catch {
+          if (mounted) setServerConnected(false);
+        }
+      }
+      if (mounted) setSessionReady(true);
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [apiBase]);
+
   const showToast = useCallback((message, tone = 'success') => {
     setToast({ message, tone, id: Date.now() });
     setTimeout(() => {
@@ -69,27 +261,58 @@ export function AppProvider({ children }) {
     }, 3400);
   }, []);
 
+  const isFetchingRef = useRef(false);
+
   const fetchAllData = useCallback(async (uid = currentUserId, pid = selectedPanelId) => {
     if (simulatedNoInternet) {
       setServerConnected(false);
       return;
     }
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
     try {
-      const [mobRes, admRes] = await Promise.all([
-        fetch(`${apiBase}/mobile/bootstrap?userId=${uid}${pid ? `&panelId=${pid}` : ''}`),
-        fetch(`${apiBase}/admin/bootstrap`),
-      ]);
-      if (mobRes.ok) {
-        const mJson = await mobRes.json();
-        setMobileData(mJson);
+      if (Platform.OS === 'web') {
+        const requests = [fetchWithTimeout(`${apiBase}/admin/bootstrap`, {}, 4500)];
+        if (uid) {
+          requests.push(
+            fetchWithTimeout(`${apiBase}/mobile/bootstrap?userId=${uid}${pid ? `&panelId=${pid}` : ''}`, {}, 4500)
+          );
+        }
+        const [admRes, mobRes] = await Promise.all(requests);
+        if (admRes && admRes.ok) {
+          const aJson = await admRes.json();
+          setAdminData(aJson);
+        }
+        if (mobRes && mobRes.ok) {
+          const mJson = await mobRes.json();
+          setMobileData(mJson);
+        } else if (!uid) {
+          setMobileData(null);
+        }
+        setServerConnected(true);
+      } else {
+        // Mobile App only fetches lightweight health/mobile bootstrap (never blocks on adminData)
+        if (uid) {
+          const mobRes = await fetchWithTimeout(
+            `${apiBase}/mobile/bootstrap?userId=${uid}${pid ? `&panelId=${pid}` : ''}`,
+            {},
+            4500
+          );
+          if (mobRes.ok) {
+            const mJson = await mobRes.json();
+            setMobileData(mJson);
+          }
+          setServerConnected(mobRes.ok);
+        } else {
+          const hRes = await fetchWithTimeout(`${apiBase}/health`, {}, 4000);
+          setMobileData(null);
+          setServerConnected(hRes.ok);
+        }
       }
-      if (admRes.ok) {
-        const aJson = await admRes.json();
-        setAdminData(aJson);
-      }
-      setServerConnected(true);
     } catch {
       setServerConnected(false);
+    } finally {
+      isFetchingRef.current = false;
     }
   }, [apiBase, currentUserId, selectedPanelId, simulatedNoInternet]);
 
@@ -97,9 +320,63 @@ export function AppProvider({ children }) {
     fetchAllData(currentUserId, selectedPanelId);
     const interval = setInterval(() => {
       fetchAllData(currentUserId, selectedPanelId);
-    }, 4000);
+    }, POLL_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [fetchAllData, currentUserId, selectedPanelId]);
+
+  // Connect persistent WebSocket on Mobile App (ws://<HOST>:4000/ws?role=app&user_id=...)
+  useEffect(() => {
+    if (Platform.OS === 'web' || !currentUserId || simulatedNoInternet) return;
+    let closed = false;
+    let reconnectTimer = null;
+
+    const wsUrl = apiBase
+      .replace(/^http:\/\//i, 'ws://')
+      .replace(/^https:\/\//i, 'wss://')
+      .replace(/\/api\/?$/i, '') + `/ws?role=app&user_id=${currentUserId}`;
+
+    const connect = () => {
+      if (closed) return;
+      try {
+        const sock = new WebSocket(wsUrl);
+        wsRef.current = sock;
+        sock.onopen = () => {
+          if (!closed) setWsConnected(true);
+        };
+        sock.onmessage = (e) => {
+          if (closed) return;
+          try {
+            const data = JSON.parse(e.data);
+            setLastWsEvent({ ...data, _receivedAt: Date.now() });
+            fetchAllData(currentUserId, selectedPanelId);
+          } catch {}
+        };
+        sock.onclose = () => {
+          if (closed) return;
+          setWsConnected(false);
+          reconnectTimer = setTimeout(connect, 2500);
+        };
+        sock.onerror = () => {
+          if (!closed) setWsConnected(false);
+        };
+      } catch {
+        reconnectTimer = setTimeout(connect, 2500);
+      }
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {}
+        wsRef.current = null;
+      }
+      setWsConnected(false);
+    };
+  }, [apiBase, currentUserId, selectedPanelId, simulatedNoInternet, fetchAllData]);
 
   // Connect to SSE stream on Web for instant sub-second telemetry updates (SYS-15)
   useEffect(() => {
@@ -129,12 +406,21 @@ export function AppProvider({ children }) {
     }
     setLoading(true);
     try {
-      const res = await fetch(`${apiBase}${endpoint}`, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: method === 'GET' ? undefined : JSON.stringify(body),
-      });
-      const data = await res.json();
+      const res = await fetchWithTimeout(
+        `${apiBase}${endpoint}`,
+        {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: method === 'GET' ? undefined : JSON.stringify(body),
+        },
+        10000
+      );
+      let data = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = { error: `Unexpected server response (${res.status})` };
+      }
       if (!res.ok) {
         showToast(data.error || 'Request failed', 'danger');
         throw new Error(data.error || 'Request failed');
@@ -142,8 +428,17 @@ export function AppProvider({ children }) {
       if (data.bootstrap) setMobileData(data.bootstrap);
       if (data.mobileBootstrap) setMobileData(data.mobileBootstrap);
       if (data.adminBootstrap) setAdminData(data.adminBootstrap);
-      await fetchAllData(currentUserId, selectedPanelId);
+      setServerConnected(true);
+      // Refresh in background so UI navigation is never blocked waiting on an extra poll
+      fetchAllData(currentUserId, selectedPanelId).catch(() => {});
       return data;
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        showToast(`Server timed out (${apiBase}). Check PC Wi-Fi & Firewall.`, 'danger');
+      } else if (!err?.message || err.message === 'Network request failed' || err.message === 'Failed to fetch') {
+        showToast(`Cannot reach server (${apiBase}). Check PC Wi-Fi & Firewall.`, 'danger');
+      }
+      throw err;
     } finally {
       setLoading(false);
     }
@@ -161,10 +456,16 @@ export function AppProvider({ children }) {
     setCurrentUserId,
     selectedPanelId,
     setSelectedPanelId,
+    sessionReady,
+    loginSession,
+    logoutSession,
     mobileData,
     adminData,
     activePushBanner,
     setActivePushBanner,
+    wsConnected,
+    lastWsEvent,
+    sendWsCommand,
     refreshData: () => fetchAllData(currentUserId, selectedPanelId),
     apiRequest,
     playEmergencyTone,

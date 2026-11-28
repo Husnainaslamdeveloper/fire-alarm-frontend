@@ -1,0 +1,33 @@
+name: Auto-Deploy Frontend to Hetzner Cloud
+
+on:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  deploy-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout frontend code
+        uses: actions/checkout@v4
+
+      - name: Package frontend
+        run: |
+          tar -czf /tmp/frontend_update.tar.gz \
+            --exclude="node_modules" \
+            --exclude=".expo" \
+            --exclude=".git" \
+            .
+
+      - name: Deploy to Hetzner Server (admin.alertshepherd.com)
+        if: ${{ env.SSH_PRIVATE_KEY != '' }}
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+          SERVER_IP: 95.216.209.94
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh -o StrictHostKeyChecking=no -i ~/.ssh/id_ed25519 root@$SERVER_IP "cat > /tmp/frontend_update.tar.gz && tar -xzf /tmp/frontend_update.tar.gz -C /opt/firealarm/frontend && pm2 restart firealarm-frontend" < /tmp/frontend_update.tar.gz

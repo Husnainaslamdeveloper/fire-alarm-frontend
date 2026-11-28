@@ -18,8 +18,12 @@ export default function App() {
 
   return (
     <AppProvider>
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar barStyle="light-content" backgroundColor={COLORS.bgCanvas} />
+      <SafeAreaView style={[styles.safeArea, !isWeb && styles.mobileSafeArea]}>
+        <StatusBar
+          barStyle={isWeb ? 'light-content' : 'dark-content'}
+          backgroundColor={isWeb ? COLORS.bgCanvas : '#FFFFFF'}
+          translucent={false}
+        />
         {isWeb ? <AdminConsoleApp /> : <MobileUserApp />}
       </SafeAreaView>
     </AppProvider>
@@ -30,5 +34,8 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.bgCanvas,
+  },
+  mobileSafeArea: {
+    backgroundColor: '#FFFFFF',
   },
 });
