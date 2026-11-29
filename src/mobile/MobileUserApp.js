@@ -20,12 +20,13 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   AppState,
+  BackHandler,
   Switch,
   Linking,
   useWindowDimensions,
 } from 'react-native';
 import { AS_COLORS as C } from '../theme/tokens';
-import { useApp } from '../context/AppContext';
+import { useApp, loadSavedSession, saveSessionToDisk } from '../context/AppContext';
 import {
   LiveQrScannerScreen,
   InteractiveMapPicker,
@@ -33,9 +34,10 @@ import {
   reverseGeocodeLocation,
   checkCurrentOsPermissions,
   requestRealOsPermission,
-  openDevicePermissionSettings,
+  requestRealOsPermissionDetailed,
   revokeRealOsPermission,
   openWifiSettings,
+  NativeSirenAudioPlayer,
 } from './NativeHardwareWidgets';
 
 // ============================================================================
@@ -322,14 +324,21 @@ function ASButton({ label, onPress, tone = 'blue', disabled = false, loading = f
           gap: 8,
           alignItems: 'center',
           justifyContent: 'center',
-          paddingHorizontal: 16,
+          paddingHorizontal: 14,
           opacity: isDisabled ? 0.6 : 1,
         },
         style,
       ]}
     >
       {loading && <ActivityIndicator size="small" color={s.fg} />}
-      <Text style={{ fontSize, fontWeight: '800', color: s.fg }}>{label}</Text>
+      <Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.82}
+        style={{ fontSize, fontWeight: '800', color: s.fg, textAlign: 'center', flexShrink: 1 }}
+      >
+        {label}
+      </Text>
     </TouchableOpacity>
   );
 }
@@ -601,28 +610,65 @@ export default function MobileUserApp() {
   const [verifyOtpDigits, setVerifyOtpDigits] = useState(['', '', '', '', '', '']);
   const [otpSeconds, setOtpSeconds] = useState(59);
 
-  // Permissions state (FD-09 — Default OFF until user actually grants OS permissions)
+  // Permissions state (Permanent once granted until user explicitly turns OFF in app or OS settings)
   const [perms, setPerms] = useState({
     camera: false,
     location: false,
     notifications: false,
-    dnd: false,
+    dnd: true,
+    battery: true,
   });
+  const [permStepBanner, setPermStepBanner] = useState(null);
+  const [panelListening, setPanelListening] = useState(false);
+  const [sirenTriggerId, setSirenTriggerId] = useState(0);
+  const [sirenPlaying, setSirenPlaying] = useState(false);
+  const [showCurrPass, setShowCurrPass] = useState(false);
+  const [showNewPass, setShowNewPass] = useState(false);
+  const [showConfPass, setShowConfPass] = useState(false);
+  const [helpTab, setHelpTab] = useState('faq');
+  const [openFaqIdx, setOpenFaqIdx] = useState(0);
 
-  // Re-check real OS permission status when FD-09 / FD-39 opens or when returning from Phone Settings
+  const triggerMobileSiren = (shouldPlay = true) => {
+    playEmergencyTone('fire');
+    setSirenPlaying(shouldPlay);
+    setSirenTriggerId((n) => n + 1);
+  };
+
+  // Guards against the OS popup closing (AppState -> 'active') re-syncing stale values mid-request
+  const permBusyRef = useRef(false);
+
+  // Read real OS status + in-app toggles and update the UI (single source of truth)
+  const syncPermsNow = async () => {
+    const current = await checkCurrentOsPermissions();
+    const saved = await loadSavedSession();
+    const ov = saved?.permsOverride || {};
+    const next = {
+      camera: Boolean(current.camera) && ov.camera !== false,
+      location: Boolean(current.location) && ov.location !== false,
+      notifications: Boolean(current.notifications) && ov.notifications !== false,
+      dnd: Boolean(current.notifications) && ov.notifications !== false && ov.dnd !== false,
+      battery: Boolean(current.notifications) && ov.notifications !== false && ov.battery !== false,
+    };
+    setPerms(next);
+    return next;
+  };
+
+  // Sync real OS permission status + in-app toggles on app boot, screen changes, and app foreground
   useEffect(() => {
-    if (screenId !== 'FD-09' && screenId !== 'FD-39') return;
     let active = true;
     const syncPerms = async () => {
+      if (permBusyRef.current) return;
       const current = await checkCurrentOsPermissions();
-      if (active) {
-        setPerms((prev) => ({
-          camera: current.camera,
-          location: current.location,
-          notifications: current.notifications,
-          dnd: prev.dnd,
-        }));
-      }
+      const saved = await loadSavedSession();
+      if (!active || permBusyRef.current) return;
+      const ov = saved?.permsOverride || {};
+      setPerms({
+        camera: Boolean(current.camera) && ov.camera !== false,
+        location: Boolean(current.location) && ov.location !== false,
+        notifications: Boolean(current.notifications) && ov.notifications !== false,
+        dnd: Boolean(current.notifications) && ov.notifications !== false && ov.dnd !== false,
+        battery: Boolean(current.notifications) && ov.notifications !== false && ov.battery !== false,
+      });
     };
     syncPerms();
     const sub = AppState.addEventListener('change', (state) => {
@@ -633,6 +679,161 @@ export default function MobileUserApp() {
       if (sub && typeof sub.remove === 'function') sub.remove();
     };
   }, [screenId]);
+
+  const PERM_LABELS = {
+    camera: 'Camera',
+    location: 'Location',
+    notifications: 'Notifications & Fire Alerts',
+    dnd: 'Silent / DND Override',
+    battery: 'Background Alerts',
+  };
+
+  // In-app permission switch: ON shows the real system popup, OFF disables it inside the app
+  const setPermissionToggle = async (key, targetVal) => {
+    if (permBusyRef.current) return;
+    permBusyRef.current = true;
+    const label = PERM_LABELS[key] || key;
+    try {
+      const saved = (await loadSavedSession()) || {};
+      const ov = { ...(saved.permsOverride || {}) };
+      if (!targetVal) {
+        ov[key] = false;
+        // Single "Notifications & Fire Alerts" switch controls push + silent/DND siren + 24/7 background alerts
+        if (key === 'notifications') {
+          ov.dnd = false;
+          ov.battery = false;
+        }
+        await saveSessionToDisk(currentUserId, activePanel?.id || null, { permsOverride: ov });
+        setPerms((prev) =>
+          key === 'notifications'
+            ? { ...prev, notifications: false, dnd: false, battery: false }
+            : { ...prev, [key]: false }
+        );
+        showToast(`${label} turned off for this app`);
+        return;
+      }
+      const res = await requestRealOsPermissionDetailed(key);
+      ov[key] = Boolean(res.granted);
+      if (key === 'notifications') {
+        ov.dnd = Boolean(res.granted);
+        ov.battery = Boolean(res.granted);
+      }
+      await saveSessionToDisk(currentUserId, activePanel?.id || null, {
+        permsOverride: ov,
+        permissionsDone: true,
+      });
+      setPerms((prev) =>
+        key === 'notifications'
+          ? { ...prev, notifications: Boolean(res.granted), dnd: Boolean(res.granted), battery: Boolean(res.granted) }
+          : { ...prev, [key]: Boolean(res.granted) }
+      );
+      if (res.granted) {
+        showToast(`${label} allowed`);
+      } else if (res.blocked) {
+        showToast(`${label} was blocked earlier ("Don't ask again"). Android won't show the popup again.`, 'danger');
+      } else {
+        showToast(`${label} not allowed`, 'danger');
+      }
+    } finally {
+      permBusyRef.current = false;
+    }
+  };
+
+  // First-time sequential animated OS permission prompts (Camera -> Location -> Notifications)
+  const runSequentialPermissionsOnboarding = async (openScannerAfter = false) => {
+    if (permBusyRef.current) return;
+    permBusyRef.current = true;
+    let camOk = false;
+    try {
+      const saved = (await loadSavedSession()) || {};
+      const ov = { ...(saved.permsOverride || {}) };
+      const current = await checkCurrentOsPermissions();
+      camOk = Boolean(current.camera);
+      let locOk = Boolean(current.location);
+      let notifOk = Boolean(current.notifications);
+
+      if (!camOk) {
+        setPermStepBanner({
+          step: 1,
+          total: 3,
+          icon: '📷',
+          title: 'Allow Camera Access (Step 1 of 3)',
+          sub: 'Tap "Allow" in the popup to scan your Fire Alarm Panel QR code',
+        });
+        camOk = (await requestRealOsPermissionDetailed('camera')).granted;
+      }
+
+      if (!locOk) {
+        setPermStepBanner({
+          step: 2,
+          total: 3,
+          icon: '📍',
+          title: 'Allow Location Access (Step 2 of 3)',
+          sub: 'Tap "Allow" in the popup to pin your home address for fire dispatch',
+        });
+        locOk = (await requestRealOsPermissionDetailed('location')).granted;
+      }
+
+      if (!notifOk) {
+        setPermStepBanner({
+          step: 3,
+          total: 3,
+          icon: '🔔',
+          title: 'Allow Fire Alert Notifications (Step 3 of 3)',
+          sub: 'Tap "Allow" in the popup to receive instant emergency fire alarms',
+        });
+        notifOk = (await requestRealOsPermissionDetailed('notifications')).granted;
+      }
+
+      setPermStepBanner(null);
+      // Granting from the onboarding popup re-enables that permission inside the app too
+      ov.camera = camOk;
+      ov.location = locOk;
+      ov.notifications = notifOk;
+      ov.dnd = notifOk;
+      ov.battery = notifOk;
+      await saveSessionToDisk(currentUserId, activePanel?.id || null, {
+        permissionsDone: true,
+        permsOverride: ov,
+      });
+      setPerms({
+        camera: camOk,
+        location: locOk,
+        notifications: notifOk,
+        dnd: ov.dnd !== false,
+        battery: ov.battery !== false,
+      });
+    } catch {
+      setPermStepBanner(null);
+    } finally {
+      permBusyRef.current = false;
+    }
+
+    if (openScannerAfter) {
+      if (camOk) {
+        setScreenId('FD-10');
+      } else {
+        showToast('Camera permission is required to scan the QR code', 'danger');
+        setScreenId('FD-09');
+      }
+    }
+  };
+
+  // Open QR Scanner directly if Camera is allowed (OS + in-app); otherwise show FD-09 in-app permission screen
+  const handleOpenAddPanelScanner = async () => {
+    const latest = await syncPermsNow();
+    if (latest.camera) {
+      setScreenId('FD-10');
+      return;
+    }
+    const saved = await loadSavedSession();
+    if (saved?.permsOverride?.camera === false || saved?.permissionsDone) {
+      // Camera turned off in-app (or denied before) -> show in-app Permissions screen
+      setScreenId('FD-09');
+      return;
+    }
+    await runSequentialPermissionsOnboarding(true);
+  };
 
   // Panel Pairing & Details states (FD-10..FD-18)
   const [flashOn, setFlashOn] = useState(false);
@@ -849,13 +1050,24 @@ export default function MobileUserApp() {
     const ev = String(lastWsEvent.event || '').toUpperCase();
 
     if (ev === 'PAIRING_MODE_ACTIVE' && screenId === 'FD-20') {
+      setPanelListening(true);
       if (lastWsEvent.expires_in) setDevicePairTimer(Number(lastWsEvent.expires_in));
     } else if (ev === 'PAIRING_TIMEOUT' && screenId === 'FD-20') {
+      setPanelListening(false);
       setScreenId('FD-21');
     } else if (ev === 'SENSOR_PAIRED') {
+      setPanelListening(false);
       if (lastWsEvent.sensor_id) setNewlyPairedSensorId(lastWsEvent.sensor_id);
       if (screenId === 'FD-20') {
         setScreenId('FD-22');
+      }
+    } else if (ev === 'PANEL_ONLINE' && screenId === 'FD-12') {
+      const cleanId = (manualPanelId || '').trim().toUpperCase();
+      if (!cleanId || String(lastWsEvent.panel_id || '').toUpperCase() === cleanId) {
+        setPanelNameInput(panelNameInput || 'My Home');
+        setPanelStreetInput(panelStreetInput || user?.street_address || '');
+        setPanelCityInput(panelCityInput || user?.city || 'Lahore');
+        setScreenId('FD-14');
       }
     } else if (ev === 'ALARM_TRIGGERED') {
       playEmergencyTone('fire');
@@ -936,10 +1148,12 @@ export default function MobileUserApp() {
   }, [screenId]);
 
   // FD-12 Real Backend Hardware Panel Verification during 60s Panel Pairing Countdown
+  // Polls every 2.5 seconds during the 60s timer and ONLY moves to FD-14 (Paired!) when physical hardware is connected
   useEffect(() => {
     if (screenId !== 'FD-12') return;
     let cancelled = false;
-    const t = setTimeout(async () => {
+
+    const verifyHardwarePanel = async () => {
       try {
         const cleanId = (manualPanelId || '').trim().toUpperCase();
         const res = await apiRequest('/panels/check-connection', 'POST', {
@@ -947,22 +1161,25 @@ export default function MobileUserApp() {
           userId: currentUserId,
         });
         if (cancelled) return;
-        if (res && res.online === false) {
-          setScreenId('FD-13');
-        } else if (res && res.online === true) {
-          setPanelNameInput(panelNameInput || 'My Home');
-          setPanelStreetInput(panelStreetInput || user?.street_address || '');
-          setPanelCityInput(panelCityInput || user?.city || 'Lahore');
+        if (res && res.online === true) {
+          setPanelNameInput((prev) => prev || 'My Home');
+          setPanelStreetInput((prev) => prev || user?.street_address || '');
+          setPanelCityInput((prev) => prev || user?.city || 'Lahore');
           setScreenId('FD-14');
         }
+        // If res.online === false, stay on FD-12 while 60s timer counts down and waits for physical hardware to connect
       } catch {
-        // apiRequest already displayed exact backend error toast (e.g. Panel not registered / already linked)
+        // Invalid ID format or panel already registered to another homeowner account -> return to FD-11
         if (!cancelled) setScreenId('FD-11');
       }
-    }, 1800);
+    };
+
+    const initialTimer = setTimeout(verifyHardwarePanel, 1200);
+    const pollInterval = setInterval(verifyHardwarePanel, 2500);
     return () => {
       cancelled = true;
-      clearTimeout(t);
+      clearTimeout(initialTimer);
+      clearInterval(pollInterval);
     };
   }, [screenId, manualPanelId, currentUserId]);
 
@@ -1080,42 +1297,87 @@ export default function MobileUserApp() {
     </View>
   );
 
-  // Standard Screen Top Navigation Bar
-  const renderTopBar = (title, onBack, rightContent = null, dark = false) => (
-    <View style={styles.topBar}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
-        {onBack && (
-          <TouchableOpacity
-            onPress={onBack}
+  // Standard Screen Top Navigation Bar (registers onBack so Android hardware back button works too)
+  const currentBackRef = useRef(null);
+  currentBackRef.current = null;
+
+  const renderTopBar = (title, onBack, rightContent = null, dark = false) => {
+    if (typeof onBack === 'function') {
+      currentBackRef.current = onBack;
+    }
+    return (
+      <View style={styles.topBar}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+          {onBack && (
+            <TouchableOpacity
+              onPress={onBack}
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: 12,
+                backgroundColor: dark ? '#1E293B' : C.cardAlt,
+                borderWidth: 1.4,
+                borderColor: dark ? '#334155' : C.borderStrong,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ fontSize: 18, fontWeight: '900', color: dark ? C.white : C.ink }}>←</Text>
+            </TouchableOpacity>
+          )}
+          <Text
+            numberOfLines={1}
             style={{
-              width: 42,
-              height: 42,
-              borderRadius: 12,
-              backgroundColor: dark ? '#1E293B' : C.cardAlt,
-              borderWidth: 1.4,
-              borderColor: dark ? '#334155' : C.borderStrong,
-              alignItems: 'center',
-              justifyContent: 'center',
+              fontSize: 21,
+              fontWeight: '900',
+              color: dark ? C.white : C.ink,
+              flex: 1,
             }}
           >
-            <Text style={{ fontSize: 18, fontWeight: '900', color: dark ? C.white : C.ink }}>←</Text>
-          </TouchableOpacity>
-        )}
-        <Text
-          numberOfLines={1}
-          style={{
-            fontSize: 21,
-            fontWeight: '900',
-            color: dark ? C.white : C.ink,
-            flex: 1,
-          }}
-        >
-          {title}
-        </Text>
+            {title}
+          </Text>
+        </View>
+        {rightContent}
       </View>
-      {rightContent}
-    </View>
-  );
+    );
+  };
+
+  // Handle Android Bottom OS Hardware Back Button + Gesture Back inside the app (never exits to Expo Go)
+  useEffect(() => {
+    const onHardwareBack = () => {
+      if (showHelpModal) {
+        setShowHelpModal(false);
+        return true;
+      }
+      if (typeof currentBackRef.current === 'function') {
+        currentBackRef.current();
+        return true;
+      }
+      const homeScreen = panels.length > 0 ? 'FD-15' : 'FD-08';
+      const fallbackMap = {
+        'FD-10': () => {
+          setFlashOn(false);
+          setScreenId(homeScreen);
+        },
+        'FD-13': () => setScreenId(homeScreen),
+        'FD-16': () => setScreenId('FD-15'),
+        'FD-21': () => setScreenId('FD-19'),
+        'FD-22': () => setScreenId('FD-23'),
+        'FD-28': () => setScreenId('FD-19'),
+        'FD-30': () => setScreenId(homeScreen),
+      };
+      if (fallbackMap[screenId]) {
+        fallbackMap[screenId]();
+        return true;
+      }
+      // On root screens (Splash, Login, Home, or active Fire Alarm FD-29), consume back press so it doesn't exit to Expo Go
+      return true;
+    };
+    const sub = BackHandler.addEventListener('hardwareBackPress', onHardwareBack);
+    return () => {
+      if (sub && typeof sub.remove === 'function') sub.remove();
+    };
+  }, [screenId, panels.length, showHelpModal]);
 
   // Reusable Floor-Wise Grouped Panel View for FD-19, FD-24, FD-31, FD-38
   const renderFloorWisePanelView = (opts = {}) => {
@@ -1427,7 +1689,9 @@ export default function MobileUserApp() {
               onPress={async () => {
                 if (!activePanel?.id) return;
                 try {
-                  await apiRequest(`/panels/${activePanel.id}/pairing-mode`, 'POST', {});
+                  setPanelListening(false);
+                  const res = await apiRequest(`/panels/${activePanel.id}/pairing-mode`, 'POST', {});
+                  setPanelListening(Boolean(res?.panelListening || res?.panelConnected));
                   sensorCountBeforePairRef.current = sensors.length;
                   setDevicePairTimer(59);
                   setScreenId('FD-20');
@@ -1462,7 +1726,7 @@ export default function MobileUserApp() {
           onToggleFlash={() => setFlashOn((f) => !f)}
           onBack={() => {
             setFlashOn(false);
-            setScreenId('FD-09');
+            setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08');
           }}
           onManualEntry={() => {
             setFlashOn(false);
@@ -1530,6 +1794,58 @@ export default function MobileUserApp() {
         backgroundColor={screenBg}
         translucent={false}
       />
+
+      {/* First-Time Animated Step-by-Step Permission Guide Banner (Camera -> Location -> Notifications) */}
+      {permStepBanner && (
+        <View
+          style={{
+            marginHorizontal: hPad,
+            marginTop: 10,
+            marginBottom: 4,
+            borderRadius: 16,
+            backgroundColor: C.blue,
+            padding: 14,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <View
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 22,
+              backgroundColor: 'rgba(255,255,255,0.2)',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 22 }}>{permStepBanner.icon}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: C.white, fontSize: 14.5, fontWeight: '900' }}>
+              {permStepBanner.title}
+            </Text>
+            <Text style={{ color: '#E0F2FE', fontSize: 12, fontWeight: '600', marginTop: 2 }}>
+              {permStepBanner.sub}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+              {[1, 2, 3].map((stepNum) => (
+                <View
+                  key={stepNum}
+                  style={{
+                    flex: 1,
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor:
+                      stepNum <= permStepBanner.step ? C.white : 'rgba(255,255,255,0.3)',
+                  }}
+                />
+              ))}
+            </View>
+          </View>
+        </View>
+      )}
 
       {/* Live Push Notification Banner (N-01..N-05) when triggered by backend events */}
       {activePushBanner && (
@@ -1692,10 +2008,18 @@ export default function MobileUserApp() {
                       return;
                     }
                     try {
+                      const savedSess = await loadSavedSession();
+                      const devUid =
+                        savedSess?.deviceUid ||
+                        `Mobile-${String(Platform.OS || 'app').toUpperCase()}-${Math.random()
+                          .toString(36)
+                          .slice(2, 6)
+                          .toUpperCase()}`;
                       const res = await apiRequest('/auth/login', 'POST', {
                         email: loginEmail.trim(),
                         password: loginPassword,
                         platform: Platform.OS,
+                        deviceName: devUid,
                       });
                       if (res?.requiresOtp) {
                         setSignupEmail(res.email || loginEmail.trim());
@@ -1714,12 +2038,14 @@ export default function MobileUserApp() {
                           const firstPid = hasPanels ? bJson.panels[0].id : null;
                           await loginSession(res.user.id, firstPid);
                           setScreenId(hasPanels ? 'FD-15' : 'FD-08');
+                          runSequentialPermissionsOnboarding(false);
                           return;
                         } catch {
                           await loginSession(res.user.id, null);
                         }
                       }
                       setScreenId('FD-08');
+                      runSequentialPermissionsOnboarding(false);
                     } catch {}
                   }}
                 />
@@ -2085,6 +2411,7 @@ export default function MobileUserApp() {
                     }
                     showToast('Account verified!');
                     setScreenId('FD-08');
+                    runSequentialPermissionsOnboarding(false);
                   } catch {}
                 }}
               />
@@ -2138,7 +2465,7 @@ export default function MobileUserApp() {
                 tone="blue"
                 height={58}
                 fontSize={17}
-                onPress={() => setScreenId('FD-09')}
+                onPress={handleOpenAddPanelScanner}
               />
             </View>
           )}
@@ -2174,31 +2501,14 @@ export default function MobileUserApp() {
                   {
                     key: 'notifications',
                     icon: '🔔',
-                    title: 'Fire Alert Notifications',
-                    sub: 'Instant full-screen fire alerts',
+                    title: 'Notifications & Fire Alerts',
+                    sub: 'Push alerts, siren on Silent/DND & 24/7 alerts',
                     bg: C.redSoft,
-                  },
-                  {
-                    key: 'dnd',
-                    icon: '⚠️',
-                    title: 'Ring on Silent / DND',
-                    sub: 'Critical alarm sound even on silent',
-                    bg: C.amberSoft,
                   },
                 ].map((p) => {
                   const isOn = Boolean(perms[p.key]);
                   const handleToggle = async () => {
-                    if (isOn) {
-                      setPerms((prev) => ({ ...prev, [p.key]: false }));
-                      showToast(`Opening Phone Settings to remove ${p.title} permission`);
-                      await revokeRealOsPermission(p.key);
-                      return;
-                    }
-                    const granted = await requestRealOsPermission(p.key);
-                    setPerms((prev) => ({ ...prev, [p.key]: granted }));
-                    if (!granted) {
-                      showToast(`${p.title} permission was not granted`, 'danger');
-                    }
+                    await setPermissionToggle(p.key, !isOn);
                   };
 
                   return (
@@ -2266,17 +2576,41 @@ export default function MobileUserApp() {
                 tone="blue"
                 style={{ marginTop: 16 }}
                 onPress={async () => {
-                  const camOk = await requestRealOsPermission('camera');
-                  const locOk = await requestRealOsPermission('location');
-                  const notifOk = await requestRealOsPermission('notifications');
-                  setPerms({
-                    camera: camOk,
-                    location: locOk,
-                    notifications: notifOk,
-                    dnd: true,
-                  });
-                  if (!camOk) {
-                    showToast('Camera permission is required to open the QR scanner', 'danger');
+                  if (permBusyRef.current) return;
+                  permBusyRef.current = true;
+                  let camRes = { granted: false, blocked: false };
+                  try {
+                    const saved = (await loadSavedSession()) || {};
+                    const ov = { ...(saved.permsOverride || {}) };
+                    camRes = await requestRealOsPermissionDetailed('camera');
+                    const locRes = await requestRealOsPermissionDetailed('location');
+                    const notifRes = await requestRealOsPermissionDetailed('notifications');
+                    ov.camera = camRes.granted;
+                    ov.location = locRes.granted;
+                    ov.notifications = notifRes.granted;
+                    ov.dnd = notifRes.granted;
+                    ov.battery = notifRes.granted;
+                    await saveSessionToDisk(currentUserId, activePanel?.id || null, {
+                      permissionsDone: true,
+                      permsOverride: ov,
+                    });
+                    setPerms({
+                      camera: camRes.granted,
+                      location: locRes.granted,
+                      notifications: notifRes.granted,
+                      dnd: ov.dnd !== false,
+                      battery: ov.battery !== false,
+                    });
+                  } finally {
+                    permBusyRef.current = false;
+                  }
+                  if (!camRes.granted) {
+                    showToast(
+                      camRes.blocked
+                        ? 'Camera was blocked earlier ("Don\'t ask again"). Use "Enter Panel ID manually".'
+                        : 'Camera permission is required to open the QR scanner',
+                      'danger'
+                    );
                     return;
                   }
                   setScreenId('FD-10');
@@ -2710,7 +3044,7 @@ export default function MobileUserApp() {
                   label="+ Add Alert Shepherd"
                   tone="softBlue"
                   style={{ marginTop: 6 }}
-                  onPress={() => setScreenId('FD-09')}
+                  onPress={handleOpenAddPanelScanner}
                 />
               )}
             </View>
@@ -3099,69 +3433,14 @@ export default function MobileUserApp() {
                 >
                   on your Smoke Sensor, Gas Sensor or Call Point
                 </Text>
-                <ASBadge label="Listening for RF 'F' Packet…" tone="amber" />
-
-                {/* Local / Hardware RF Slot Pairing Box (Attach Sensor ID to Specific Panel without Deploying) */}
-                <View
-                  style={{
-                    width: '100%',
-                    marginTop: 16,
-                    padding: 12,
-                    borderRadius: 16,
-                    backgroundColor: C.softBg,
-                    borderWidth: 1.3,
-                    borderColor: C.borderStrong,
-                  }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: C.ink, marginBottom: 4 }}>
-                    Attach Sensor by RF Slot to {activePanel?.panel_uid || 'ASPNL000000'}
-                  </Text>
-                  <Text style={{ fontSize: 11, fontWeight: '600', color: C.sub, marginBottom: 8 }}>
-                    Combined ID:{' '}
-                    {`${activePanel?.panel_uid || 'ASPNL000000'}-S${String(
-                      rfSlotInput || '0x01'
-                    )
-                      .replace(/^0x/i, '')
-                      .toUpperCase()
-                      .padStart(2, '0')}`}
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
-                    {['0x01', '0x02', '0x03', '0x04', '0x05'].map((slot) => (
-                      <ASChip
-                        key={slot}
-                        label={slot}
-                        active={rfSlotInput.toLowerCase() === slot.toLowerCase()}
-                        onPress={() => setRfSlotInput(slot)}
-                        style={{ flex: 1, paddingHorizontal: 4 }}
-                      />
-                    ))}
-                  </View>
-                  <ASButton
-                    label={`Pair ${activePanel?.panel_uid || 'ASPNL000000'}-S${String(rfSlotInput || '0x01')
-                      .replace(/^0x/i, '')
-                      .toUpperCase()
-                      .padStart(2, '0')} Now`}
-                    tone="softBlue"
-                    height={44}
-                    fontSize={13.5}
-                    loading={loading}
-                    onPress={async () => {
-                      if (!activePanel?.panel_uid) return;
-                      try {
-                        const res = await apiRequest('/firmware/event', 'POST', {
-                          panel_id: activePanel.panel_uid,
-                          event: 'SENSOR_PAIRED',
-                          sensor_address: rfSlotInput || '0x01',
-                          previous_address: '0x00',
-                        });
-                        if (res?.sensor_id) {
-                          setNewlyPairedSensorId(res.sensor_id);
-                        }
-                        setScreenId('FD-22');
-                      } catch {}
-                    }}
-                  />
-                </View>
+                <ASBadge
+                  label={
+                    panelListening
+                      ? '🟢 Panel Listening for RF Sensor Button Press…'
+                      : '🟡 Sending RF Pairing Command to Panel…'
+                  }
+                  tone={panelListening ? 'green' : 'amber'}
+                />
               </View>
 
               <ASButton
@@ -4066,38 +4345,69 @@ export default function MobileUserApp() {
                       backgroundColor: C.white,
                       borderWidth: 1.4,
                       borderColor: C.border,
-                      padding: 13,
+                      padding: 14,
                       flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
+                      gap: 12,
                       marginBottom: 10,
                     }}
                   >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
-                      <View
+                    <View
+                      style={{
+                        width: 42,
+                        height: 42,
+                        borderRadius: 21,
+                        backgroundColor: ev.bg,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginTop: 2,
+                      }}
+                    >
+                      <Text style={{ fontSize: 17, fontWeight: '900' }}>{ev.icon}</Text>
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
                         style={{
-                          width: 40,
-                          height: 40,
-                          borderRadius: 20,
-                          backgroundColor: ev.bg,
-                          alignItems: 'center',
-                          justifyContent: 'center',
+                          fontSize: 15,
+                          fontWeight: '800',
+                          color: C.ink,
+                          lineHeight: 20,
                         }}
                       >
-                        <Text style={{ fontSize: 17, fontWeight: '900' }}>{ev.icon}</Text>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 14.5, fontWeight: '800', color: C.ink }}>
-                          {ev.title}
-                        </Text>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                        {ev.title}
+                      </Text>
+                      {ev.sub ? (
+                        <Text
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: '600',
+                            color: C.sub,
+                            marginTop: 3,
+                            lineHeight: 17,
+                          }}
+                        >
                           {ev.sub}
                         </Text>
-                      </View>
+                      ) : null}
+                      {ev.time ? (
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            alignSelf: 'flex-start',
+                            backgroundColor: C.softBg,
+                            borderRadius: 8,
+                            paddingHorizontal: 8,
+                            paddingVertical: 3,
+                            marginTop: 7,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.muted }}>
+                            🕒 {ev.time}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
-                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.muted, marginLeft: 8 }}>
-                      {ev.time}
-                    </Text>
                   </View>
                 ));
               })()}
@@ -4206,15 +4516,15 @@ export default function MobileUserApp() {
                 },
                 {
                   icon: '🔔',
-                  label: 'Alert Sound & DND Check',
-                  right: 'Active',
+                  label: 'Permissions & Sound',
+                  right: `${[perms.camera, perms.location, perms.notifications].filter(Boolean).length}/3 Allowed`,
                   target: 'FD-39',
                 },
                 {
                   icon: '🛡️',
                   label: 'Help, Privacy & Terms',
                   right: '',
-                  onPress: () => setShowHelpModal(true),
+                  target: 'FD-42',
                 },
                 {
                   icon: '🗑️',
@@ -4329,7 +4639,7 @@ export default function MobileUserApp() {
           )}
 
           {/* ================================================================
-              FD-36: CHANGE PASSWORD (US-33)
+              FD-36: CHANGE PASSWORD (REAL-TIME CHECKLIST & VALIDATION) (US-33)
              ================================================================ */}
           {screenId === 'FD-36' && (
             <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
@@ -4340,18 +4650,20 @@ export default function MobileUserApp() {
                   label="Current Password"
                   value={currPass}
                   onChangeText={setCurrPass}
-                  secureTextEntry={!showPass}
-                  rightText={showPass ? 'Hide' : 'Show'}
-                  onRightPress={() => setShowPass(!showPass)}
+                  placeholder="Enter your current password"
+                  secureTextEntry={!showCurrPass}
+                  rightText={showCurrPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowCurrPass(!showCurrPass)}
                   autoCapitalize="none"
                 />
                 <ASField
                   label="New Password"
                   value={newPass}
                   onChangeText={setNewPass}
-                  secureTextEntry={!showPass}
-                  rightText={showPass ? 'Hide' : 'Show'}
-                  onRightPress={() => setShowPass(!showPass)}
+                  placeholder="Minimum 8 characters"
+                  secureTextEntry={!showNewPass}
+                  rightText={showNewPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowNewPass(!showNewPass)}
                   autoCapitalize="none"
                   focus
                 />
@@ -4359,22 +4671,82 @@ export default function MobileUserApp() {
                   label="Confirm New Password"
                   value={confPass}
                   onChangeText={setConfPass}
-                  secureTextEntry={!showPass}
-                  rightText={showPass ? 'Hide' : 'Show'}
-                  onRightPress={() => setShowPass(!showPass)}
+                  placeholder="Re-enter new password"
+                  secureTextEntry={!showConfPass}
+                  rightText={showConfPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowConfPass(!showConfPass)}
                   autoCapitalize="none"
                   error={Boolean(confPass && newPass !== confPass)}
                 />
 
-                <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 4 }}>
-                  Minimum 8 characters with letters and numbers
-                </Text>
+                {/* Real-Time Password Security Checklist */}
+                <View
+                  style={{
+                    borderRadius: 16,
+                    backgroundColor: C.softBg,
+                    borderWidth: 1.3,
+                    borderColor: C.border,
+                    padding: 14,
+                    marginTop: 8,
+                    gap: 8,
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: '900', color: C.ink, marginBottom: 2 }}>
+                    Password Requirements
+                  </Text>
+                  {[
+                    {
+                      ok: newPass.length >= 8,
+                      text: 'At least 8 characters long',
+                    },
+                    {
+                      ok: /[A-Za-z]/.test(newPass) && /[0-9]/.test(newPass),
+                      text: 'Contains both letters and numbers',
+                    },
+                    {
+                      ok: Boolean(newPass && currPass && newPass !== currPass),
+                      text: 'Different from your current password',
+                    },
+                    {
+                      ok: Boolean(newPass && confPass && newPass === confPass),
+                      text: 'Confirm password matches new password',
+                    },
+                  ].map((req, idx) => (
+                    <View key={idx} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Text
+                        style={{
+                          fontSize: 14,
+                          fontWeight: '900',
+                          color: req.ok ? C.green : C.muted,
+                        }}
+                      >
+                        {req.ok ? '✓' : '○'}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: req.ok ? '800' : '600',
+                          color: req.ok ? C.green : C.sub,
+                        }}
+                      >
+                        {req.text}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
               </View>
 
               <ASButton
-                label="Update Password"
+                label={loading ? 'Updating Password…' : 'Update Password'}
                 tone="blue"
-                disabled={!currPass || newPass.length < 8 || newPass !== confPass}
+                loading={loading}
+                disabled={
+                  !currPass ||
+                  newPass.length < 8 ||
+                  !(/[A-Za-z]/.test(newPass) && /[0-9]/.test(newPass)) ||
+                  newPass === currPass ||
+                  newPass !== confPass
+                }
                 onPress={async () => {
                   try {
                     await apiRequest('/auth/change-password', 'POST', {
@@ -4385,7 +4757,7 @@ export default function MobileUserApp() {
                     setCurrPass('');
                     setNewPass('');
                     setConfPass('');
-                    showToast('Password updated');
+                    showToast('Password updated successfully!');
                     setScreenId('FD-34');
                   } catch {}
                 }}
@@ -4686,99 +5058,126 @@ export default function MobileUserApp() {
           {screenId === 'FD-38' && renderFloorWisePanelView({ guest: true })}
 
           {/* ================================================================
-              FD-39: ALERT SOUND & DND CHECK (US-33)
+              FD-39: PERMISSIONS, ALERT SOUND & DND CHECK (REAL-TIME SWITCHES & SIREN) (US-33)
              ================================================================ */}
           {screenId === 'FD-39' && (
             <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
               <View>
-                {renderTopBar('Sound Check', () => setScreenId('FD-34'))}
-                <Text style={{ fontSize: 13.5, fontWeight: '600', color: C.sub, marginBottom: 14 }}>
-                  Make sure fire alarms always ring loudly
+                {renderTopBar('Permissions & Sound', () => {
+                  if (sirenPlaying) triggerMobileSiren(false);
+                  setScreenId('FD-34');
+                })}
+                <Text style={{ fontSize: 13.5, fontWeight: '600', color: C.sub, marginBottom: 12 }}>
+                  Manage live app permissions & test your emergency fire alarm siren
                 </Text>
 
                 {[
                   {
+                    key: 'camera',
+                    icon: '📷',
+                    title: 'Camera Permission',
+                    sub: perms.camera
+                      ? 'Allowed • Ready to scan Panel QR code'
+                      : 'Off • Will ask permission before scanning QR',
+                    enabled: Boolean(perms.camera),
+                    bg: C.blueSoft,
+                  },
+                  {
+                    key: 'location',
+                    icon: '📍',
+                    title: 'Location Permission',
+                    sub: perms.location
+                      ? 'Allowed • GPS street address pin active'
+                      : 'Off • Tap switch to allow GPS location',
+                    enabled: Boolean(perms.location),
+                    bg: C.greenSoft,
+                  },
+                  {
                     key: 'notifications',
-                    title: 'Push Notifications',
-                    sub: perms.notifications ? 'Enabled' : 'Tap to allow in Phone Settings',
-                    enabled: perms.notifications,
-                    settingsType: 'notifications',
-                  },
-                  {
-                    key: 'dnd',
-                    title: 'Critical Alert / Silent Override',
-                    sub: perms.dnd ? 'Rings on Silent & DND' : 'Tap to open Android DND Settings',
-                    enabled: perms.dnd,
-                    settingsType: 'dnd',
-                  },
-                  {
-                    key: 'battery',
-                    title: 'Battery Optimization',
-                    sub: 'Tap to set Unrestricted in Phone Settings',
-                    enabled: true,
-                    settingsType: 'battery',
+                    icon: '🔔',
+                    title: 'Notifications & Fire Alerts',
+                    sub: perms.notifications
+                      ? 'Allowed • Push alerts, siren on Silent/DND & 24/7 background alerts'
+                      : 'Off • Tap switch to allow all fire alarm notifications',
+                    enabled: Boolean(perms.notifications),
+                    bg: C.redSoft,
                   },
                 ].map((item) => (
                   <TouchableOpacity
                     key={item.key}
-                    onPress={async () => {
-                      if (item.key === 'battery') {
-                        await openDevicePermissionSettings('battery');
-                        return;
-                      }
-                      if (item.enabled) {
-                        setPerms((prev) => ({ ...prev, [item.key]: false }));
-                        await revokeRealOsPermission(item.key);
-                      } else {
-                        const ok = await requestRealOsPermission(item.key);
-                        setPerms((prev) => ({ ...prev, [item.key]: ok }));
-                      }
-                    }}
+                    activeOpacity={0.85}
+                    onPress={() => setPermissionToggle(item.key, !item.enabled)}
                     style={{
                       borderRadius: 16,
-                      backgroundColor: C.white,
-                      borderWidth: 1.4,
+                      backgroundColor: item.enabled ? C.greenSoft : C.white,
+                      borderWidth: 1.5,
                       borderColor: item.enabled ? C.greenBorder : C.border,
-                      padding: 14,
+                      padding: 13,
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      marginBottom: 12,
+                      marginBottom: 10,
                     }}
                   >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
-                      <Text
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1, paddingRight: 8 }}>
+                      <View
                         style={{
-                          fontSize: 18,
-                          color: item.enabled ? C.green : C.muted,
-                          fontWeight: '900',
+                          width: 40,
+                          height: 40,
+                          borderRadius: 20,
+                          backgroundColor: item.bg,
+                          alignItems: 'center',
+                          justifyContent: 'center',
                         }}
                       >
-                        {item.enabled ? '✓' : '○'}
-                      </Text>
+                        <Text style={{ fontSize: 18 }}>{item.icon}</Text>
+                      </View>
                       <View style={{ flex: 1 }}>
                         <Text style={{ fontSize: 14.5, fontWeight: '900', color: C.ink }}>
                           {item.title}
                         </Text>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                        <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
                           {item.sub}
                         </Text>
                       </View>
                     </View>
-                    <ASBadge
-                      label={item.enabled ? 'Active' : 'Off'}
-                      tone={item.enabled ? 'green' : 'grey'}
-                    />
+                    <View style={{ alignItems: 'center' }}>
+                      <Switch
+                        value={item.enabled}
+                        onValueChange={(val) => setPermissionToggle(item.key, val)}
+                        trackColor={{ false: C.borderStrong, true: C.green }}
+                        thumbColor={C.white}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontWeight: '800',
+                          color: item.enabled ? C.green : C.muted,
+                          marginTop: 2,
+                        }}
+                      >
+                        {item.enabled ? 'Allowed' : 'Off'}
+                      </Text>
+                    </View>
                   </TouchableOpacity>
                 ))}
 
                 <ASButton
-                  label="Play Test Alarm Sound"
-                  tone="softBlue"
-                  style={{ marginTop: 12 }}
+                  label={
+                    sirenPlaying
+                      ? '🔊 Stop Test Alarm Sound'
+                      : '🔊 Play Test Alarm Sound'
+                  }
+                  tone={sirenPlaying ? 'red' : 'softBlue'}
+                  style={{ marginTop: 4 }}
                   onPress={() => {
-                    playEmergencyTone('fire');
-                    showToast('Playing test alarm siren sound');
+                    if (sirenPlaying) {
+                      triggerMobileSiren(false);
+                      showToast('Test alarm siren stopped');
+                    } else {
+                      triggerMobileSiren(true);
+                      showToast('Playing emergency fire alarm siren');
+                    }
                   }}
                 />
               </View>
@@ -4786,6 +5185,185 @@ export default function MobileUserApp() {
               <ASButton
                 label="Done"
                 tone="blue"
+                style={{ marginTop: 14 }}
+                onPress={() => {
+                  if (sirenPlaying) triggerMobileSiren(false);
+                  setScreenId('FD-34');
+                }}
+              />
+            </View>
+          )}
+
+          {/* ================================================================
+              FD-42: HELP, PRIVACY & TERMS (REAL-TIME INTERACTIVE CENTER)
+             ================================================================ */}
+          {screenId === 'FD-42' && (
+            <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
+              <View>
+                {renderTopBar('Help, Privacy & Terms', () => setScreenId('FD-34'))}
+
+                {/* Interactive Tab Switcher (equal-width segmented tabs, single-line labels) */}
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    backgroundColor: C.cardAlt,
+                    borderRadius: 14,
+                    borderWidth: 1.2,
+                    borderColor: C.border,
+                    padding: 4,
+                    gap: 4,
+                    marginBottom: 14,
+                  }}
+                >
+                  {[
+                    { id: 'faq', label: 'Help & FAQs' },
+                    { id: 'privacy', label: 'Privacy' },
+                    { id: 'terms', label: 'Terms' },
+                  ].map((tb) => {
+                    const isActive = helpTab === tb.id;
+                    return (
+                      <TouchableOpacity
+                        key={tb.id}
+                        activeOpacity={0.8}
+                        onPress={() => setHelpTab(tb.id)}
+                        style={{
+                          flex: 1,
+                          height: 38,
+                          borderRadius: 10,
+                          backgroundColor: isActive ? C.white : 'transparent',
+                          borderWidth: isActive ? 1.5 : 0,
+                          borderColor: isActive ? C.blue : 'transparent',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          paddingHorizontal: 4,
+                        }}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.85}
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: '800',
+                            color: isActive ? C.blue : C.sub,
+                          }}
+                        >
+                          {tb.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {helpTab === 'faq' && (
+                  <View>
+                    {[
+                      {
+                        q: '1. How do I pair my Alert Shepherd Fire Alarm Panel?',
+                        a: 'Power on your hardware panel and connect it to home Wi-Fi. Tap "+ Add Alert Shepherd" on the Home screen and scan the QR code on the panel (e.g. ASPNL000001). Once the physical panel is connected to the server, the 60s pairing screen automatically confirms pairing.',
+                      },
+                      {
+                        q: '2. How do I pair wireless RF Smoke, Gas, or Call Point sensors?',
+                        a: 'Open your panel and tap "+ Add Sensor / Call Point". The server sends ENTER_PAIRING_MODE to your panel for 60 seconds. Press the physical button on your RF sensor (addresses 0x01 to 0xFE) — the app will immediately detect the sensor and let you assign its Floor and Room Name.',
+                      },
+                      {
+                        q: '3. What does the Panel Red LED blinking every 10 seconds mean?',
+                        a: 'If your panel loses home Wi-Fi or internet connection, its red LED blinks every 10 seconds and all linked family phones receive an instant Panel Offline alert. Local RF sensors and the local panel siren continue protecting your home even while Wi-Fi is offline.',
+                      },
+                      {
+                        q: '4. How do Primary, Secondary, and Guest user roles work?',
+                        a: '• Primary (Owner): Full control over panel, sensors, floors, and users, plus receives email alerts whenever a Secondary user makes changes.\n• Secondary: Can pair/edit sensors, run self-tests, and silence sirens.\n• Guest: View-only access to monitor status and receive fire alerts.',
+                      },
+                      {
+                        q: '5. How do I review or turn off Camera / Location / Notification permissions?',
+                        a: 'Go to Profile & Settings -> "Alert Sound & DND Check". Turn Camera, Location, Notifications, Silent/DND Override or Background Alerts ON or OFF right inside the app. Turning a switch ON shows the system "Allow" popup; turning it OFF stops the app from using it.',
+                      },
+                    ].map((faq, idx) => {
+                      const isOpen = openFaqIdx === idx;
+                      return (
+                        <TouchableOpacity
+                          key={idx}
+                          activeOpacity={0.85}
+                          onPress={() => setOpenFaqIdx(isOpen ? -1 : idx)}
+                          style={{
+                            borderRadius: 16,
+                            backgroundColor: C.white,
+                            borderWidth: 1.4,
+                            borderColor: isOpen ? C.blueBorder : C.border,
+                            padding: 14,
+                            marginBottom: 10,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                            <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.ink, flex: 1 }}>
+                              {faq.q}
+                            </Text>
+                            <Text style={{ fontSize: 16, fontWeight: '900', color: C.blue }}>
+                              {isOpen ? '−' : '+'}
+                            </Text>
+                          </View>
+                          {isOpen && (
+                            <Text style={{ fontSize: 12.5, fontWeight: '600', color: C.sub, marginTop: 8, lineHeight: 18 }}>
+                              {faq.a}
+                            </Text>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+
+                {helpTab === 'privacy' && (
+                  <View
+                    style={{
+                      borderRadius: 16,
+                      backgroundColor: C.white,
+                      borderWidth: 1.4,
+                      borderColor: C.border,
+                      padding: 16,
+                      gap: 10,
+                    }}
+                  >
+                    <Text style={{ fontSize: 15, fontWeight: '900', color: C.ink }}>
+                      Privacy & Data Protection Policy
+                    </Text>
+                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: C.sub, lineHeight: 19 }}>
+                      • <Text style={{ fontWeight: '800', color: C.ink }}>Camera Data:</Text> Your camera is used strictly on-device to scan the QR code on your Alert Shepherd panel. No camera images or video are ever uploaded or stored.{'\n\n'}
+                      • <Text style={{ fontWeight: '800', color: C.ink }}>Location & Address Data:</Text> Your panel street address and GPS coordinates are stored solely so the 24/7 Central Monitoring Console can verify and dispatch emergency responders during a confirmed fire incident.{'\n\n'}
+                      • <Text style={{ fontWeight: '800', color: C.ink }}>Read-Only Admin Protection:</Text> Central Monitoring Operators have strictly read-only visibility into your panel and sensor layout during monitoring and cannot modify or delete your household devices.{'\n\n'}
+                      • <Text style={{ fontWeight: '800', color: C.ink }}>Account Deletion:</Text> Deleting your account immediately unlinks your panels, revokes all device tokens, and purges personal app sessions.
+                    </Text>
+                  </View>
+                )}
+
+                {helpTab === 'terms' && (
+                  <View
+                    style={{
+                      borderRadius: 16,
+                      backgroundColor: C.white,
+                      borderWidth: 1.4,
+                      borderColor: C.border,
+                      padding: 16,
+                      gap: 10,
+                    }}
+                  >
+                    <Text style={{ fontSize: 15, fontWeight: '900', color: C.ink }}>
+                      Terms of Service & Emergency SLA
+                    </Text>
+                    <Text style={{ fontSize: 12.5, fontWeight: '600', color: C.sub, lineHeight: 19 }}>
+                      • <Text style={{ fontWeight: '800', color: C.ink }}>24/7 Telemetry & Alerts:</Text> Keep your Alert Shepherd panel connected to AC power and home Wi-Fi for continuous cloud telemetry and multi-phone alerts.{'\n\n'}
+                      • <Text style={{ fontWeight: '800', color: C.ink }}>Routine Self-Tests:</Text> We recommend running the in-app System Self-Test monthly to verify sensor batteries (2.6V–3.3V) and RF connectivity.{'\n\n'}
+                      • <Text style={{ fontWeight: '800', color: C.ink }}>Siren Silencing:</Text> Silencing the local panel siren from the mobile app mutes the physical buzzer while keeping the monitoring incident open until verified safe.{'\n\n'}
+                      • <Text style={{ fontWeight: '800', color: C.ink }}>Immutable Audit Trail:</Text> All alarm events, operator actions, and user role changes are recorded in a tamper-proof SQL audit log.
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              <ASButton
+                label="Back to Profile & Settings"
+                tone="blue"
+                style={{ marginTop: 14 }}
                 onPress={() => setScreenId('FD-34')}
               />
             </View>
@@ -4913,6 +5491,13 @@ export default function MobileUserApp() {
         </View>
       </ScrollView>
 
+      {/* Native Mobile Fire Alarm Siren Audio & Vibration Synthesizer */}
+      <NativeSirenAudioPlayer
+        playTriggerId={sirenTriggerId}
+        playing={sirenPlaying}
+        onFinished={() => setSirenPlaying(false)}
+      />
+
       {/* Toast Feedback Banner */}
       {toast && (
         <View
@@ -4920,12 +5505,15 @@ export default function MobileUserApp() {
           style={[
             styles.toastBox,
             {
-              bottom: bottomInset + 14,
+              bottom: bottomInset + 76,
               backgroundColor: toast.tone === 'danger' ? C.red : C.green,
             },
           ]}
         >
-          <Text style={{ color: C.white, fontSize: 13.5, fontWeight: '800' }}>
+          <Text
+            numberOfLines={2}
+            style={{ color: C.white, fontSize: 13, fontWeight: '800', textAlign: 'center' }}
+          >
             {toast.tone === 'danger' ? '⚠ ' : '✓ '}
             {toast.message}
           </Text>

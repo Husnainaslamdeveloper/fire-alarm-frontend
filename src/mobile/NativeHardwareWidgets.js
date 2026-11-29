@@ -15,6 +15,7 @@ import {
   PermissionsAndroid,
   Linking,
   Animated,
+  AppState,
   Easing,
   useWindowDimensions,
 } from 'react-native';
@@ -63,49 +64,68 @@ export async function checkCurrentOsPermissions() {
     result.location = Boolean(loc?.granted);
   } catch {}
   try {
-    if (Platform.OS === 'android' && Platform.Version >= 33) {
-      const granted = await PermissionsAndroid.check(
-        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
-      );
-      result.notifications = Boolean(granted);
+    if (Platform.OS === 'android') {
+      if (Platform.Version >= 33) {
+        const granted = await PermissionsAndroid.check(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+        );
+        result.notifications = Boolean(granted);
+      } else {
+        result.notifications = true;
+      }
+    } else if (Platform.OS === 'web') {
+      result.notifications = true;
     }
   } catch {}
   return result;
 }
 
-export async function requestRealOsPermission(key) {
-  if (key === 'camera') {
-    const { Camera } = require('expo-camera');
-    const res = await Camera.requestCameraPermissionsAsync();
-    return Boolean(res?.granted);
-  }
-  if (key === 'location') {
-    const Location = require('expo-location');
-    const res = await Location.requestForegroundPermissionsAsync();
-    return Boolean(res?.granted);
-  }
-  if (key === 'notifications') {
-    if (Platform.OS === 'android' && Platform.Version >= 33) {
-      const res = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
-      );
-      return res === PermissionsAndroid.RESULTS.GRANTED;
+// Shows the REAL Android/iOS system permission popup (in-app, no Phone Settings redirect).
+// Returns { granted, blocked } — blocked = OS will no longer show the popup ("Don't ask again").
+export async function requestRealOsPermissionDetailed(key) {
+  try {
+    if (key === 'camera') {
+      const { Camera } = require('expo-camera');
+      const cur = await Camera.getCameraPermissionsAsync();
+      if (cur?.granted) return { granted: true, blocked: false };
+      const res = await Camera.requestCameraPermissionsAsync();
+      return { granted: Boolean(res?.granted), blocked: !res?.granted && res?.canAskAgain === false };
     }
-    await openDevicePermissionSettings('notifications');
-    return true;
+    if (key === 'location') {
+      const Location = require('expo-location');
+      const cur = await Location.getForegroundPermissionsAsync();
+      if (cur?.granted) return { granted: true, blocked: false };
+      const res = await Location.requestForegroundPermissionsAsync();
+      return { granted: Boolean(res?.granted), blocked: !res?.granted && res?.canAskAgain === false };
+    }
+    if (key === 'notifications') {
+      if (Platform.OS === 'android' && Platform.Version >= 33) {
+        const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+        if (already) return { granted: true, blocked: false };
+        const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+        return {
+          granted: res === PermissionsAndroid.RESULTS.GRANTED,
+          blocked: res === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN,
+        };
+      }
+      return { granted: true, blocked: false };
+    }
+    // DND / Silent override & Battery are handled by the app itself (in-app siren), no OS screen needed
+    if (key === 'dnd' || key === 'battery') return { granted: true, blocked: false };
+  } catch {
+    return { granted: false, blocked: false };
   }
-  if (key === 'dnd') {
-    // Opens actual Android Do Not Disturb Access Settings so user can allow DND override
-    await openDevicePermissionSettings('dnd');
-    return true;
-  }
-  return false;
+  return { granted: false, blocked: false };
 }
 
-// Revoke / Disallow opens actual OS App/DND Settings so Android/iOS really removes the permission
-export async function revokeRealOsPermission(key) {
-  const settingsType = key === 'dnd' ? 'dnd' : key === 'notifications' ? 'notifications' : 'app';
-  await openDevicePermissionSettings(settingsType);
+export async function requestRealOsPermission(key) {
+  const res = await requestRealOsPermissionDetailed(key);
+  return Boolean(res.granted);
+}
+
+// Disallow is handled inside the app (app stops using that permission) — no Phone Settings redirect
+export async function revokeRealOsPermission() {
+  return true;
 }
 
 // Clean city name (e.g. "Lahore District" -> "Lahore", avoids local town/suburb like "Amar Sidhu")
@@ -193,7 +213,7 @@ export async function getCurrentDeviceLocation() {
   const Location = require('expo-location');
   const { status } = await Location.requestForegroundPermissionsAsync();
   if (status !== 'granted') {
-    throw new Error('Location permission denied. Please allow Location access in Phone Settings.');
+    throw new Error('Location permission is off. Turn it on in Profile > Alert Sound & DND Check.');
   }
   const pos = await Location.getCurrentPositionAsync({
     accuracy: Location.Accuracy.High,
@@ -312,12 +332,51 @@ export function LiveQrScannerScreen({
 }) {
   const { width: winW, height: winH } = useWindowDimensions();
   const { CameraView, useCameraPermissions } = require('expo-camera');
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [cameraError, setCameraError] = useState('');
   const [cameraReady, setCameraReady] = useState(false);
   const [detectedCode, setDetectedCode] = useState('');
   const scannedRef = useRef(false);
+  const autoAskedRef = useRef(false);
   const scanLineAnim = useRef(new Animated.Value(0)).current;
+
+  // Show the real system camera popup automatically once if not yet granted
+  useEffect(() => {
+    if (!permission || permission.granted || autoAskedRef.current) return;
+    if (permission.canAskAgain !== false) {
+      autoAskedRef.current = true;
+      requestPermission();
+    }
+  }, [permission?.granted, permission?.canAskAgain]);
+
+  // Re-check real camera permission + restart preview whenever the app returns to foreground
+  // (Android can leave the camera preview black after a system popup / background switch)
+  const [cameraKey, setCameraKey] = useState(0);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        if (typeof getPermission === 'function') getPermission();
+        setCameraReady(false);
+        setCameraKey((k) => k + 1);
+      }
+    });
+    return () => {
+      if (sub && typeof sub.remove === 'function') sub.remove();
+    };
+  }, []);
+
+  // If the camera has not reported ready within 3s after permission is granted, restart the preview once
+  const retriedRef = useRef(false);
+  useEffect(() => {
+    if (!permission?.granted || cameraReady || retriedRef.current) return;
+    const t = setTimeout(() => {
+      if (!retriedRef.current) {
+        retriedRef.current = true;
+        setCameraKey((k) => k + 1);
+      }
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [permission?.granted, cameraReady, cameraKey]);
 
   useEffect(() => {
     scannedRef.current = false;
@@ -378,6 +437,7 @@ export function LiveQrScannerScreen({
     <View style={{ flex: 1, width: winW, height: winH, backgroundColor: '#000000' }}>
       {permission?.granted ? (
         <CameraView
+          key={`as-camera-${cameraKey}`}
           style={{ position: 'absolute', top: 0, left: 0, width: winW, height: winH }}
           facing="back"
           mode="picture"
@@ -395,17 +455,15 @@ export function LiveQrScannerScreen({
         />
       ) : (
         <View
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: winW,
-            height: winH,
-            backgroundColor: '#0B1220',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 28,
-          }}
+          style={[
+            StyleSheet.absoluteFillObject,
+            {
+              backgroundColor: '#0B1220',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 28,
+            },
+          ]}
         >
           <Text style={{ fontSize: 42, marginBottom: 12 }}>📷</Text>
           <Text
@@ -419,8 +477,28 @@ export function LiveQrScannerScreen({
           >
             Camera access is required to scan your panel QR code
           </Text>
+          {permission && permission.canAskAgain === false ? (
+            <Text
+              style={{
+                color: '#CBD5E1',
+                fontSize: 13,
+                fontWeight: '600',
+                textAlign: 'center',
+                marginBottom: 14,
+                lineHeight: 19,
+              }}
+            >
+              Camera was denied earlier with "Don't ask again", so Android won't show the popup.
+              You can still add your panel by entering its Panel ID below.
+            </Text>
+          ) : null}
           <TouchableOpacity
-            onPress={requestPermission}
+            onPress={async () => {
+              const res = await requestPermission();
+              if (!res?.granted && res?.canAskAgain === false) {
+                setCameraError('Camera blocked by Android. Use "Enter Panel ID manually".');
+              }
+            }}
             style={{
               backgroundColor: C.blue,
               paddingHorizontal: 22,
@@ -432,6 +510,24 @@ export function LiveQrScannerScreen({
               Allow Camera Access
             </Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            onPress={onManualEntry}
+            style={{
+              marginTop: 14,
+              height: 46,
+              paddingHorizontal: 22,
+              borderRadius: 14,
+              backgroundColor: 'rgba(15, 23, 42, 0.9)',
+              borderWidth: 1.5,
+              borderColor: 'rgba(147, 197, 253, 0.55)',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 14.5, fontWeight: '800', color: '#93C5FD' }}>
+              ⌨️ Enter Panel ID manually
+            </Text>
+          </TouchableOpacity>
         </View>
       )}
 
@@ -441,7 +537,7 @@ export function LiveQrScannerScreen({
           flex: 1,
           justifyContent: 'space-between',
           paddingTop: topInset,
-          paddingBottom: bottomInset,
+          paddingBottom: bottomInset + 16,
           paddingHorizontal: 20,
         }}
       >
@@ -467,14 +563,14 @@ export function LiveQrScannerScreen({
           </Text>
         </View>
 
-        {/* Center Transparent QR Target Box with Animated Red Laser Bar */}
+        {/* Center Transparent QR Target Box with Animated Red Laser Bar + Controls */}
         {permission?.granted && (
           <View style={{ alignItems: 'center' }}>
             <View
               pointerEvents="none"
               style={{
-                width: 260,
-                height: 260,
+                width: 256,
+                height: 256,
                 borderRadius: 24,
                 borderWidth: 1.5,
                 borderColor: detectedCode ? C.green : 'rgba(255,255,255,0.35)',
@@ -516,10 +612,10 @@ export function LiveQrScannerScreen({
 
             <View
               style={{
-                marginTop: 20,
-                backgroundColor: detectedCode ? 'rgba(22, 163, 74, 0.92)' : 'rgba(15, 23, 42, 0.72)',
-                paddingHorizontal: 16,
-                paddingVertical: 8,
+                marginTop: 18,
+                backgroundColor: detectedCode ? 'rgba(22, 163, 74, 0.92)' : 'rgba(15, 23, 42, 0.78)',
+                paddingHorizontal: 18,
+                paddingVertical: 9,
                 borderRadius: 12,
               }}
             >
@@ -535,18 +631,19 @@ export function LiveQrScannerScreen({
             <TouchableOpacity
               onPress={onToggleFlash}
               style={{
-                marginTop: 16,
+                marginTop: 14,
                 height: 46,
+                minWidth: 132,
                 paddingHorizontal: 28,
                 borderRadius: 14,
-                backgroundColor: flashOn ? C.amber : 'rgba(255,255,255,0.92)',
+                backgroundColor: flashOn ? C.amber : 'rgba(255,255,255,0.94)',
                 alignItems: 'center',
                 justifyContent: 'center',
               }}
             >
               <Text
                 style={{
-                  fontSize: 14,
+                  fontSize: 14.5,
                   fontWeight: '800',
                   color: flashOn ? C.white : C.ink,
                 }}
@@ -554,24 +651,32 @@ export function LiveQrScannerScreen({
                 {flashOn ? '🔦 Flash On' : 'Flash'}
               </Text>
             </TouchableOpacity>
+
+            {/* Manual Entry Action Positioned Cleanly Right Below Flash */}
+            <TouchableOpacity
+              onPress={onManualEntry}
+              style={{
+                marginTop: 14,
+                height: 48,
+                paddingHorizontal: 24,
+                borderRadius: 14,
+                backgroundColor: 'rgba(15, 23, 42, 0.86)',
+                borderWidth: 1.5,
+                borderColor: 'rgba(147, 197, 253, 0.6)',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ fontSize: 14.5, fontWeight: '800', color: '#93C5FD' }}>
+                ⌨️ Enter Panel ID manually
+              </Text>
+            </TouchableOpacity>
           </View>
         )}
 
-        {/* Bottom Manual Entry Fallback */}
-        <TouchableOpacity
-          onPress={onManualEntry}
-          style={{
-            alignSelf: 'center',
-            backgroundColor: 'rgba(15, 23, 42, 0.72)',
-            paddingHorizontal: 18,
-            paddingVertical: 10,
-            borderRadius: 12,
-          }}
-        >
-          <Text style={{ fontSize: 14.5, fontWeight: '800', color: '#93C5FD' }}>
-            Enter Panel ID manually
-          </Text>
-        </TouchableOpacity>
+        {/* Balanced Bottom Spacer */}
+        <View style={{ height: 16 }} />
       </View>
     </View>
   );
@@ -919,3 +1024,175 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 12,
   },
 });
+
+// ============================================================================
+// REAL NATIVE MOBILE FIRE ALARM SIREN AUDIO & VIBRATION ENGINE
+// Plays a loud dual-tone (880Hz <-> 1320Hz) 16-bit PCM WAV Fire Alarm Siren
+// + Web Audio Oscillator + Haptic Vibration on Android & iOS
+// ============================================================================
+export function NativeSirenAudioPlayer({ playTriggerId = 0, playing = false, onFinished }) {
+  const webviewRef = useRef(null);
+
+  useEffect(() => {
+    if (!playTriggerId) return;
+    try {
+      const { Vibration } = require('react-native');
+      if (Vibration && typeof Vibration.vibrate === 'function') {
+        if (playing) {
+          Vibration.vibrate([0, 450, 150, 450, 150, 450, 150, 600]);
+        } else if (typeof Vibration.cancel === 'function') {
+          Vibration.cancel();
+        }
+      }
+    } catch {}
+
+    if (webviewRef.current && typeof webviewRef.current.injectJavaScript === 'function') {
+      if (playing) {
+        webviewRef.current.injectJavaScript('window.startFireSiren && window.startFireSiren(); true;');
+      } else {
+        webviewRef.current.injectJavaScript('window.stopFireSiren && window.stopFireSiren(); true;');
+      }
+    }
+  }, [playTriggerId, playing]);
+
+  if (Platform.OS === 'web') return null;
+
+  let WebViewComponent = null;
+  try {
+    WebViewComponent = require('react-native-webview').WebView;
+  } catch {
+    return null;
+  }
+  if (!WebViewComponent) return null;
+
+  const sirenHtml = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"/></head>
+<body>
+<audio id="sirenAudio" preload="auto"></audio>
+<script>
+(function() {
+  // Generate 3.2-second 16-bit PCM WAV dual-tone emergency siren (880Hz <-> 1320Hz)
+  function buildSirenWavDataUri() {
+    var sampleRate = 22050;
+    var durationSec = 3.2;
+    var numSamples = Math.floor(sampleRate * durationSec);
+    var buffer = new ArrayBuffer(44 + numSamples * 2);
+    var view = new DataView(buffer);
+    function writeStr(offset, str) {
+      for (var i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    }
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, numSamples * 2, true);
+
+    var phase = 0;
+    for (var i = 0; i < numSamples; i++) {
+      var t = i / sampleRate;
+      var cycle = (t % 0.45) / 0.45;
+      var freq = cycle < 0.5 ? 880 + (440 * (cycle * 2)) : 1320 - (440 * ((cycle - 0.5) * 2));
+      phase += (2 * Math.PI * freq) / sampleRate;
+      // Rich harmonic square-saw wave for loud phone speaker output
+      var sample = Math.sin(phase) * 0.7 + (Math.sin(phase * 2) * 0.25) + (Math.sin(phase * 3) * 0.15);
+      if (sample > 1) sample = 1;
+      if (sample < -1) sample = -1;
+      view.setInt16(44 + i * 2, Math.floor(sample * 31000), true);
+    }
+
+    var bytes = new Uint8Array(buffer);
+    var binary = '';
+    var chunkSize = 8192;
+    for (var j = 0; j < bytes.length; j += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(j, j + chunkSize));
+    }
+    return 'data:audio/wav;base64,' + btoa(binary);
+  }
+
+  var wavUri = buildSirenWavDataUri();
+  var audioEl = document.getElementById('sirenAudio');
+  audioEl.src = wavUri;
+  audioEl.volume = 1.0;
+
+  var activeCtx = null;
+  var stopTimer = null;
+
+  window.stopFireSiren = function() {
+    try {
+      if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
+      audioEl.pause();
+      audioEl.currentTime = 0;
+      if (activeCtx) { activeCtx.close(); activeCtx = null; }
+    } catch (e) {}
+  };
+
+  window.startFireSiren = function() {
+    window.stopFireSiren();
+    try {
+      audioEl.currentTime = 0;
+      var p = audioEl.play();
+      if (p && p.catch) p.catch(function(){});
+    } catch (e) {}
+
+    try {
+      var AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        var ctx = new AudioCtx();
+        activeCtx = ctx;
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        var now = ctx.currentTime;
+        for (var c = 0; c < 7; c++) {
+          osc.frequency.setValueAtTime(880, now + c * 0.45);
+          osc.frequency.linearRampToValueAtTime(1320, now + c * 0.45 + 0.22);
+          osc.frequency.linearRampToValueAtTime(880, now + c * 0.45 + 0.44);
+        }
+        gain.gain.setValueAtTime(0.45, now);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 3.15);
+      }
+    } catch (e) {}
+
+    stopTimer = setTimeout(function() {
+      window.stopFireSiren();
+      if (window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage('SIREN_FINISHED');
+      }
+    }, 3250);
+  };
+})();
+</script>
+</body>
+</html>`;
+
+  return (
+    <View style={{ width: 1, height: 1, opacity: 0, position: 'absolute', bottom: 0, right: 0 }} pointerEvents="none">
+      <WebViewComponent
+        ref={webviewRef}
+        originWhitelist={['*']}
+        source={{ html: sirenHtml }}
+        javaScriptEnabled
+        domStorageEnabled
+        mediaPlaybackRequiresUserAction={false}
+        allowsInlineMediaPlayback
+        onMessage={(e) => {
+          if (e?.nativeEvent?.data === 'SIREN_FINISHED' && onFinished) {
+            onFinished();
+          }
+        }}
+      />
+    </View>
+  );
+}

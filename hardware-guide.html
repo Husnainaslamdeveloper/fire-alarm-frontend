@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Alert Shepherd — Hardware Panel & RF Sensor Integration Guide</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 16mm 14mm;
+    }
+    body {
+      font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+      color: #0f172a;
+      line-height: 1.5;
+      font-size: 12.5px;
+      margin: 0;
+      padding: 0;
+    }
+    .header {
+      background: #0f172a;
+      color: #ffffff;
+      padding: 20px 24px;
+      border-radius: 10px;
+      margin-bottom: 18px;
+    }
+    .header h1 {
+      margin: 0 0 6px 0;
+      font-size: 20px;
+      color: #f8fafc;
+    }
+    .header p {
+      margin: 0;
+      color: #cbd5e1;
+      font-size: 12px;
+    }
+    h2 {
+      font-size: 15px;
+      color: #0f172a;
+      border-bottom: 2px solid #e2e8f0;
+      padding-bottom: 5px;
+      margin-top: 20px;
+      margin-bottom: 10px;
+    }
+    h3 {
+      font-size: 13.5px;
+      color: #1e293b;
+      margin-top: 14px;
+      margin-bottom: 6px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 14px 0;
+      font-size: 11.5px;
+    }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 7px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #f1f5f9;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    pre {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 10px 14px;
+      border-radius: 6px;
+      font-family: Consolas, 'Courier New', monospace;
+      font-size: 11px;
+      overflow-x: auto;
+      margin: 6px 0 12px 0;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    code {
+      background: #f1f5f9;
+      color: #b91c1c;
+      padding: 2px 5px;
+      border-radius: 4px;
+      font-family: Consolas, 'Courier New', monospace;
+      font-size: 11.5px;
+    }
+    pre code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+    }
+    .box {
+      background: #f8fafc;
+      border-left: 4px solid #2563eb;
+      padding: 10px 14px;
+      border-radius: 4px;
+      margin: 10px 0;
+    }
+    ul, ol {
+      margin: 6px 0 12px 0;
+      padding-left: 22px;
+    }
+    li {
+      margin-bottom: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>🔥 Alert Shepherd — Hardware Panel &amp; RF Sensor Integration Guide</h1>
+    <p>Official Production Cloud Specification • Domain: <strong>alertshepherd.com</strong> • Server IP: <strong>95.216.209.94</strong></p>
+  </div>
+
+  <h2>1. Live Production Endpoints Overview</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Component / Service</th>
+        <th>Live Production URL</th>
+        <th>Protocol</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Web Admin Monitoring Console</strong></td>
+        <td><code>https://admin.alertshepherd.com</code></td>
+        <td>HTTPS (Port 443)</td>
+      </tr>
+      <tr>
+        <td><strong>Backend REST API Base URL</strong></td>
+        <td><code>https://api.alertshepherd.com/api</code></td>
+        <td>HTTPS (Port 443)</td>
+      </tr>
+      <tr>
+        <td><strong>Hardware Panel WebSocket (Secure)</strong></td>
+        <td><code>wss://api.alertshepherd.com/ws?role=panel&amp;panel_id=ASPNL000001</code></td>
+        <td>WSS (Port 443)</td>
+      </tr>
+      <tr>
+        <td><strong>Hardware Panel WebSocket (Plain)</strong></td>
+        <td><code>ws://api.alertshepherd.com/ws?role=panel&amp;panel_id=ASPNL000001</code></td>
+        <td>WS (Port 80)</td>
+      </tr>
+      <tr>
+        <td><strong>Firmware HTTPS Event Endpoint</strong></td>
+        <td><code>POST https://api.alertshepherd.com/api/firmware/event</code></td>
+        <td>HTTPS POST</td>
+      </tr>
+      <tr>
+        <td><strong>Hardware Telemetry Gateway</strong></td>
+        <td><code>POST https://api.alertshepherd.com/api/hardware/telemetry</code></td>
+        <td>HTTPS POST</td>
+      </tr>
+      <tr>
+        <td><strong>Live Panel Connection Check</strong></td>
+        <td><code>GET https://api.alertshepherd.com/api/panels/ASPNL000001/pairing-info</code></td>
+        <td>HTTPS GET</td>
+      </tr>
+      <tr>
+        <td><strong>SQLite Database Workbench GUI</strong></td>
+        <td><code>https://api.alertshepherd.com/workbench</code></td>
+        <td>HTTPS</td>
+      </tr>
+      <tr>
+        <td><strong>Android Mobile App (APK Link)</strong></td>
+        <td><code>https://expo.dev/accounts/alertshepherd/projects/smart-fire-alarm-system/builds/81f12809-b78b-45a5-a3d9-638dc691d3cb</code></td>
+        <td>HTTPS</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>2. Panel ID &amp; QR Code Specification</h2>
+  <ul>
+    <li><strong>Panel ID Format:</strong> <code>ASPNL</code> + 6 digits (e.g., <code>ASPNL000001</code>, <code>ASPNL000002</code>, <code>ASPNL000105</code>).</li>
+    <li><strong>Panel QR Code Payload (Scanned by Mobile App Scanner):</strong><br/>
+      <code>https://api.alertshepherd.com/pair/ASPNL000001</code> (or simply <code>ASPNL000001</code>)</li>
+  </ul>
+  <div class="box">
+    <strong>How to Verify If Physical Hardware Panel Is Connected Right Now:</strong><br/>
+    Open <code>https://api.alertshepherd.com/api/panels/ASPNL000001/pairing-info</code> in any browser.<br/>
+    Look at the <code>"ws_connected"</code> field in the JSON response:<br/>
+    • <code>"ws_connected": true</code> &rarr; Physical ESP32/STM32 Panel is actively connected to the server over WebSocket.<br/>
+    • <code>"ws_connected": false</code> &rarr; Panel ID is registered in the SQLite database, but physical hardware WebSocket is not connected yet.
+  </div>
+
+  <h2>3. How the Hardware Panel Connects to the Server</h2>
+  <h3>Method A: Real-Time Bidirectional WebSocket (Recommended)</h3>
+  <p>Connect the panel microcontroller (ESP32 / STM32) WebSocket client to:</p>
+  <pre>wss://api.alertshepherd.com/ws?role=panel&amp;panel_id=ASPNL000001</pre>
+  <p><em>(For non-TLS microcontrollers, connect to plain WS on Port 80: <code>ws://api.alertshepherd.com/ws?role=panel&amp;panel_id=ASPNL000001</code>)</em></p>
+  <p>Upon connection, the server immediately responds with:</p>
+  <pre>{
+  "event": "PANEL_CONNECTED",
+  "panel_id": "ASPNL000001",
+  "status": "Working"
+}</pre>
+  <ul>
+    <li>When connected, the server automatically marks the panel <strong>Working (Online)</strong> in SQLite and pushes <code>PANEL_ONLINE</code> to the Mobile App &amp; Web Admin Console.</li>
+    <li>When the WebSocket disconnects (power/Wi-Fi loss), the server automatically marks the panel <strong>Offline</strong> and notifies the homeowner and Admin Console.</li>
+  </ul>
+
+  <h3>Method B: HTTPS POST REST Endpoint (Alternative to WebSocket)</h3>
+  <p>If firmware uses HTTP POST requests instead of WebSockets, send JSON payloads to:</p>
+  <pre>POST https://api.alertshepherd.com/api/firmware/event
+Content-Type: application/json</pre>
+
+  <h2>4. Step-by-Step RF Sensor Pairing Flow (App &harr; Server &harr; Panel &harr; RF Sensor)</h2>
+  <ul>
+    <li><strong>8-Bit RF Address Range:</strong> <code>0x01</code> to <code>0xFE</code> (<code>1</code> to <code>254</code>). <code>0x00</code> is reserved for unpaired factory sensors; <code>0xFF</code> is broadcast.</li>
+  </ul>
+  <ol>
+    <li><strong>Step 1 (User Taps "Add Device / Pair Sensor" in Mobile App):</strong><br/>
+      The Mobile App starts a 60-second pairing countdown and notifies the Server.</li>
+    <li><strong>Step 2 (Server Sends <code>ENTER_PAIRING_MODE</code> to Panel):</strong><br/>
+      The Server sends this command over WebSocket to the Panel:
+      <pre>{
+  "cmd": "ENTER_PAIRING_MODE",
+  "panel_id": "ASPNL000001",
+  "timeout_sec": 60,
+  "timestamp": 1795883000
+}</pre>
+    </li>
+    <li><strong>Step 3 (Physical RF Sensor Pairs with Panel &rarr; Panel Sends <code>SENSOR_PAIRED</code> to Server):</strong><br/>
+      When the installer presses the physical button on the RF sensor (Smoke, Gas, or Call Point), the Panel assigns it an 8-bit hex address (e.g. <code>0x01</code>) and sends this JSON to the Server (over WebSocket OR <code>POST https://api.alertshepherd.com/api/firmware/event</code>):
+      <pre>{
+  "panel_id": "ASPNL000001",
+  "event": "SENSOR_PAIRED",
+  "sensor_address": "0x01",
+  "previous_address": "0x00",
+  "battery_voltage": 3.28
+}</pre>
+    </li>
+    <li><strong>Step 4 (Mobile App Automatically Opens "Device Paired!" Screen):</strong><br/>
+      The Server saves the sensor in SQLite, stops the 60s timer, and pushes <code>SENSOR_PAIRED</code> to the Mobile App so the homeowner can choose the <strong>Device Type</strong>, <strong>Floor</strong>, and <strong>Room Name</strong>.</li>
+  </ol>
+
+  <h2>5. Real-Time Fire Alarm Trigger &amp; Hardware Commands</h2>
+  <h3>A. When an RF Sensor Detects Fire / Smoke / Gas (Panel &rarr; Server)</h3>
+  <p>Send via WebSocket or <code>POST https://api.alertshepherd.com/api/firmware/event</code>:</p>
+  <pre>{
+  "panel_id": "ASPNL000001",
+  "event": "ALARM_TRIGGERED",
+  "sensor_address": "0x01",
+  "siren_active": true,
+  "timestamp": 1795883100
+}</pre>
+
+  <h3>B. Commands Sent from Server &rarr; Panel (Over WebSocket)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Command</th>
+        <th>JSON Payload Sent to Panel</th>
+        <th>Required Panel Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>ENTER_PAIRING_MODE</code></td>
+        <td><code>{"cmd":"ENTER_PAIRING_MODE","panel_id":"ASPNL000001","timeout_sec":60}</code></td>
+        <td>Open 60-second RF pairing mode for new sensors.</td>
+      </tr>
+      <tr>
+        <td><code>EXIT_PAIRING_MODE</code></td>
+        <td><code>{"cmd":"EXIT_PAIRING_MODE","panel_id":"ASPNL000001"}</code></td>
+        <td>Exit RF pairing mode and resume normal monitoring.</td>
+      </tr>
+      <tr>
+        <td><code>SILENCE_SIREN</code></td>
+        <td><code>{"cmd":"SILENCE_SIREN","panel_id":"ASPNL000001"}</code></td>
+        <td>Mute local panel siren when homeowner taps Silence in App.</td>
+      </tr>
+      <tr>
+        <td><code>RESET_SENSOR</code></td>
+        <td><code>{"cmd":"RESET_SENSOR","panel_id":"ASPNL000001","sensor_address":"0x01"}</code></td>
+        <td>Send RF <code>'R'</code> (<code>0x52</code>) to wipe sensor <code>0x01</code> NVM back to <code>0x00</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>6. Quick Verification Commands (For Firmware / QA Testing)</h2>
+  <p>Run these commands in any terminal or Postman to test live interaction with the cloud server:</p>
+  <pre># 1. Check Panel Live Status &amp; WebSocket Connection
+curl -s https://api.alertshepherd.com/api/panels/ASPNL000001/pairing-info
+
+# 2. Simulate Pairing RF Sensor 0x02 on Panel ASPNL000001
+curl -X POST https://api.alertshepherd.com/api/firmware/event \
+  -H "Content-Type: application/json" \
+  -d '{"panel_id":"ASPNL000001","event":"SENSOR_PAIRED","sensor_address":"0x02","previous_address":"0x00","battery_voltage":3.28}'
+
+# 3. Simulate Fire Alarm Trigger on RF Sensor 0x01 on Panel ASPNL000001
+curl -X POST https://api.alertshepherd.com/api/firmware/event \
+  -H "Content-Type: application/json" \
+  -d '{"panel_id":"ASPNL000001","event":"ALARM_TRIGGERED","sensor_address":"0x01","siren_active":true}'</pre>
+</body>
+</html>

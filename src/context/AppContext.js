@@ -16,26 +16,54 @@ async function loadSavedSession() {
       const raw = window.localStorage.getItem(WEB_SESSION_KEY);
       return raw ? JSON.parse(raw) : null;
     }
-    const { File, Paths } = require('expo-file-system');
-    const sessionFile = new File(Paths.document, SESSION_FILENAME);
-    if (!sessionFile.exists) return null;
-    const raw = await sessionFile.text();
-    return raw ? JSON.parse(raw) : null;
+    const fsMod = require('expo-file-system');
+    if (fsMod.File && fsMod.Paths) {
+      const sessionFile = new fsMod.File(fsMod.Paths.document, SESSION_FILENAME);
+      if (!sessionFile.exists) return null;
+      const raw = await sessionFile.text();
+      return raw ? JSON.parse(raw) : null;
+    }
+    if (fsMod.documentDirectory && fsMod.readAsStringAsync) {
+      const filePath = `${fsMod.documentDirectory}${SESSION_FILENAME}`;
+      const info = await fsMod.getInfoAsync(filePath);
+      if (!info.exists) return null;
+      const raw = await fsMod.readAsStringAsync(filePath);
+      return raw ? JSON.parse(raw) : null;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-async function saveSessionToDisk(userId, panelId = null) {
+async function saveSessionToDisk(userId, panelId = null, extra = {}) {
   try {
-    const payload = JSON.stringify({ userId: Number(userId), panelId: panelId ? Number(panelId) : null });
+    const existing = (await loadSavedSession()) || {};
+    const deviceUid =
+      existing.deviceUid ||
+      extra.deviceUid ||
+      `Mobile-${String(Platform.OS || 'app').toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const payload = JSON.stringify({
+      ...existing,
+      ...extra,
+      userId: userId !== null && userId !== undefined ? Number(userId) : existing.userId || null,
+      panelId: panelId !== null && panelId !== undefined ? Number(panelId) : existing.panelId || null,
+      deviceUid,
+    });
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(WEB_SESSION_KEY, payload);
       return;
     }
-    const { File, Paths } = require('expo-file-system');
-    const sessionFile = new File(Paths.document, SESSION_FILENAME);
-    sessionFile.write(payload);
+    const fsMod = require('expo-file-system');
+    if (fsMod.File && fsMod.Paths) {
+      const sessionFile = new fsMod.File(fsMod.Paths.document, SESSION_FILENAME);
+      sessionFile.write(payload);
+      return;
+    }
+    if (fsMod.documentDirectory && fsMod.writeAsStringAsync) {
+      const filePath = `${fsMod.documentDirectory}${SESSION_FILENAME}`;
+      await fsMod.writeAsStringAsync(filePath, payload);
+    }
   } catch {
     // Ignore storage write errors
   }
@@ -43,19 +71,33 @@ async function saveSessionToDisk(userId, panelId = null) {
 
 async function clearSessionFromDisk() {
   try {
+    const existing = (await loadSavedSession()) || {};
+    const keepDeviceOnly = JSON.stringify({
+      deviceUid: existing.deviceUid || null,
+      permissionsDone: existing.permissionsDone || false,
+      userId: null,
+      panelId: null,
+    });
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(WEB_SESSION_KEY);
+      window.localStorage.setItem(WEB_SESSION_KEY, keepDeviceOnly);
       return;
     }
-    const { File, Paths } = require('expo-file-system');
-    const sessionFile = new File(Paths.document, SESSION_FILENAME);
-    if (sessionFile.exists) {
-      sessionFile.delete();
+    const fsMod = require('expo-file-system');
+    if (fsMod.File && fsMod.Paths) {
+      const sessionFile = new fsMod.File(fsMod.Paths.document, SESSION_FILENAME);
+      sessionFile.write(keepDeviceOnly);
+      return;
+    }
+    if (fsMod.documentDirectory && fsMod.writeAsStringAsync) {
+      const filePath = `${fsMod.documentDirectory}${SESSION_FILENAME}`;
+      await fsMod.writeAsStringAsync(filePath, keepDeviceOnly);
     }
   } catch {
     // Ignore storage clear errors
   }
 }
+
+export { loadSavedSession, saveSessionToDisk };
 
 function extractLanHostFromExpo() {
   try {
@@ -88,17 +130,17 @@ function resolveApiBaseUrl() {
       }
       return `${window.location.protocol}//${window.location.hostname}:4000/api`;
     }
-    return process.env.EXPO_PUBLIC_WEB_API_URL || `http://${window.location.hostname}:4000/api`;
+    return `http://${window.location.hostname}:4000/api`;
   }
-  if (process.env.EXPO_PUBLIC_API_URL) {
-    return process.env.EXPO_PUBLIC_API_URL;
-  }
-  // Auto-detect PC LAN IP from active Expo Go / Metro host so Wi-Fi IP changes never break API calls
+  // When testing locally via Expo Go (Metro bundler on LAN IP), connect to local PC backend on port 4000
   const metroHost = extractLanHostFromExpo();
   if (metroHost) {
     return `http://${metroHost}:4000/api`;
   }
-  // Fallback to live HTTPS cloud server
+  if (process.env.EXPO_PUBLIC_API_URL) {
+    return process.env.EXPO_PUBLIC_API_URL;
+  }
+  // Fallback for standalone APK when no local Metro server is running
   return 'https://api.alertshepherd.com/api';
 }
 
@@ -204,7 +246,7 @@ export function AppProvider({ children }) {
     await clearSessionFromDisk();
   }, []);
 
-  // Restore forever-login session on Mobile boot (with 4s timeout so Splash never hangs)
+  // Restore forever-login session on Mobile boot (with 4s timeout so Splash never hangs; never logs out unless explicitly deleted)
   useEffect(() => {
     if (Platform.OS === 'web') return;
     let mounted = true;
@@ -212,6 +254,8 @@ export function AppProvider({ children }) {
       const saved = await loadSavedSession();
       if (!mounted) return;
       if (saved?.userId) {
+        setCurrentUserId(saved.userId);
+        setSelectedPanelIdState(saved.panelId || null);
         try {
           const res = await fetchWithTimeout(
             `${apiBase}/mobile/bootstrap?userId=${saved.userId}${saved.panelId ? `&panelId=${saved.panelId}` : ''}`,
@@ -220,21 +264,19 @@ export function AppProvider({ children }) {
           );
           if (res.ok) {
             const mJson = await res.json();
-            if (mounted && mJson?.user && mJson.user.account_status !== 'Deleted') {
+            if (mounted && mJson?.user && mJson.user.account_status === 'Deleted') {
+              setCurrentUserId(null);
+              setSelectedPanelIdState(null);
+              await clearSessionFromDisk();
+            } else if (mounted && mJson?.user) {
               setCurrentUserId(saved.userId);
               setSelectedPanelIdState(saved.panelId || mJson.activePanel?.id || null);
               setMobileData(mJson);
               setServerConnected(true);
-            } else if (mounted) {
-              await clearSessionFromDisk();
             }
-          } else if (res.status === 404 && mounted) {
-            await clearSessionFromDisk();
           }
         } catch {
           if (mounted) {
-            setCurrentUserId(saved.userId);
-            setSelectedPanelIdState(saved.panelId || null);
             setServerConnected(false);
           }
         }

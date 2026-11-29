@@ -122,15 +122,15 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
   }, []);
 
   const kpis = adminData?.kpis || {
-    total_panels: 1248,
-    online_panels: 1219,
-    offline_panels: 27,
-    in_alarm_panels: 2,
-    active_incidents: 2,
-    incidents_today: 9,
-    closed_today: 7,
-    unread_notifications: 4,
-    offline_total_faults: 27,
+    total_panels: 0,
+    online_panels: 0,
+    offline_panels: 0,
+    in_alarm_panels: 0,
+    active_incidents: 0,
+    incidents_today: 0,
+    closed_today: 0,
+    unread_notifications: 0,
+    offline_total_faults: 0,
   };
 
   const activeIncidents = adminData?.activeIncidents || [];
