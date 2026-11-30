@@ -1,9 +1,10 @@
 {
   "expo": {
-    "name": "Smart Fire Alarm System",
+    "name": "Alert Shepherd",
     "slug": "smart-fire-alarm-system",
     "version": "0.1.0",
     "orientation": "default",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#080d1a",
     "ios": {
@@ -21,7 +22,8 @@
     "android": {
       "package": "pk.smartfire.app",
       "adaptiveIcon": {
-        "backgroundColor": "#080d1a"
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#DC2626"
       },
       "permissions": [
         "CAMERA",
@@ -32,7 +34,8 @@
     },
     "web": {
       "bundler": "metro",
-      "name": "Smart Fire Alarm — Admin Monitoring Console",
+      "name": "Alert Shepherd — Admin Monitoring Console",
+      "favicon": "./assets/favicon.png",
       "backgroundColor": "#080d1a"
     },
     "extra": {

@@ -999,11 +999,11 @@ export default function MobileUserApp() {
   useEffect(() => {
     if (!currentUserId || !activePanel) return;
 
-    // 1. Live Fire Alarm / Call Point Triggered (N-01 / N-02 -> Auto-open FD-29)
+    // 1. Live Fire Alarm / Call Point Triggered (N-01 / N-02 -> Auto-open FD-29 & Activate Mobile Siren)
     if (activeIncident && !activeIncident.siren_silenced) {
       if (lastIncidentIdRef.current !== activeIncident.id) {
         lastIncidentIdRef.current = activeIncident.id;
-        playEmergencyTone('fire');
+        triggerMobileSiren(true);
         setActivePushBanner({
           code: 'N-01',
           title: `FIRE ALARM — ${activePanel.panel_name} (${activePanel.city || 'Lahore'})`,
@@ -1013,8 +1013,9 @@ export default function MobileUserApp() {
         });
         setScreenId('FD-29');
       }
-    } else if (!activeIncident) {
-      lastIncidentIdRef.current = null;
+    } else if (!activeIncident || activeIncident.siren_silenced) {
+      if (!activeIncident) lastIncidentIdRef.current = null;
+      if (sirenPlaying && screenId !== 'FD-39') setSirenPlaying(false);
     }
 
     // 2. Live Panel Offline / Back Online Detection (N-04 / N-05 -> FD-13)
@@ -1070,7 +1071,11 @@ export default function MobileUserApp() {
         setScreenId('FD-14');
       }
     } else if (ev === 'ALARM_TRIGGERED') {
-      playEmergencyTone('fire');
+      if (lastWsEvent.siren_active !== false) {
+        triggerMobileSiren(true);
+      } else {
+        setSirenPlaying(false);
+      }
       setActivePushBanner({
         code: lastWsEvent.device_type === 'call' ? 'N-02' : 'N-01',
         title: `FIRE ALARM — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} (${
@@ -1083,8 +1088,11 @@ export default function MobileUserApp() {
         targetScreen: 'FD-29',
       });
       setScreenId('FD-29');
-    } else if (ev === 'SIREN_SILENCED' && screenId === 'FD-29') {
-      setScreenId('FD-30');
+    } else if (ev === 'SIREN_SILENCED') {
+      setSirenPlaying(false);
+      if (screenId === 'FD-29') {
+        setScreenId('FD-30');
+      }
     } else if (ev === 'PANEL_OFFLINE') {
       setActivePushBanner({
         code: 'N-04',
@@ -4066,6 +4074,7 @@ export default function MobileUserApp() {
               <TouchableOpacity
                 activeOpacity={0.88}
                 onPress={async () => {
+                  setSirenPlaying(false);
                   if (activeIncident?.id) {
                     try {
                       await apiRequest(`/incidents/${activeIncident.id}/silence-siren`, 'POST', {

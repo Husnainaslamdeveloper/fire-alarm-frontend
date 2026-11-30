@@ -26,6 +26,53 @@ import {
   ToastFeedback,
 } from '../components/SharedUI';
 
+// Official Alert Shepherd Shield + Flame Logo Emblem
+function AlertShepherdBrandLogo({ size = 40 }) {
+  const shieldW = Math.round(size * 0.52);
+  const shieldH = Math.round(size * 0.58);
+  const flameW = Math.round(size * 0.24);
+  const flameH = Math.round(size * 0.30);
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: '#DC2626',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <View
+        style={{
+          width: shieldW,
+          height: shieldH,
+          backgroundColor: '#FFFFFF',
+          borderTopLeftRadius: shieldW * 0.22,
+          borderTopRightRadius: shieldW * 0.22,
+          borderBottomLeftRadius: shieldW * 0.5,
+          borderBottomRightRadius: shieldW * 0.5,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <View
+          style={{
+            width: flameW,
+            height: flameH,
+            backgroundColor: '#DC2626',
+            borderTopLeftRadius: flameW * 0.8,
+            borderTopRightRadius: flameW * 0.25,
+            borderBottomLeftRadius: flameW * 0.5,
+            borderBottomRightRadius: flameW * 0.5,
+            transform: [{ rotate: '-10deg' }],
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
 export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
   const responsive = useResponsive();
   const {
@@ -273,11 +320,9 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
         {/* Top Bar matching Figma W-01..W-05 */}
         <View style={styles.authHeader}>
           <View style={styles.brandRow}>
-            <View style={styles.fireLogoBox}>
-              <Text style={styles.fireLogoEmoji}>🔥</Text>
-            </View>
+            <AlertShepherdBrandLogo size={42} />
             <View>
-              <Text style={styles.authBrandTitle}>SMART FIRE ALARM SYSTEM</Text>
+              <Text style={styles.authBrandTitle}>ALERT SHEPHERD</Text>
               <Text style={styles.authBrandSub}>24/7 Central Monitoring & Incident Response Console</Text>
             </View>
           </View>
@@ -484,11 +529,9 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
     <View style={styles.sidebarInner}>
       <View>
         <View style={styles.sidebarBrand}>
-          <View style={styles.fireLogoBox}>
-            <Text style={styles.fireLogoEmoji}>🔥</Text>
-          </View>
+          <AlertShepherdBrandLogo size={38} />
           <View style={{ flex: 1 }}>
-            <Text style={styles.sidebarBrandTitle}>SMART FIRE</Text>
+            <Text style={styles.sidebarBrandTitle}>ALERT SHEPHERD</Text>
             <Text style={styles.sidebarBrandSub}>Admin Monitoring Console</Text>
           </View>
         </View>
