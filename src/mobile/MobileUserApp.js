@@ -941,6 +941,10 @@ export default function MobileUserApp() {
   const activeIncident = mobileData?.activeIncident || null;
   const history = mobileData?.history || [];
   const devices = mobileData?.devices || [];
+  const unlinkedPanels = useMemo(() => {
+    return (mobileData?.unlinkedPanels || []).filter((up) => up.online || up.status === 'Working');
+  }, [mobileData?.unlinkedPanels]);
+  const [detectedReadyPanel, setDetectedReadyPanel] = useState(null);
 
   // Per-Panel Access Role ('primary' | 'secondary' | 'guest') specific to the currently selected panel!
   const currentDeviceRole = useMemo(() => {
@@ -1050,17 +1054,90 @@ export default function MobileUserApp() {
     if (!lastWsEvent || !currentUserId) return;
     const ev = String(lastWsEvent.event || '').toUpperCase();
 
-    if (ev === 'PAIRING_MODE_ACTIVE' && screenId === 'FD-20') {
+    if (ev === 'UNLINKED_PANEL_DETECTED') {
+      const detectedUid = String(lastWsEvent.panel_id || '').toUpperCase();
+      if (detectedUid && !panels.some((p) => String(p.panel_uid || '').toUpperCase() === detectedUid)) {
+        setDetectedReadyPanel({
+          panel_uid: detectedUid,
+          main_address: lastWsEvent.main_address || '0x01',
+          source_event: lastWsEvent.source_event || 'HEARTBEAT',
+        });
+        // If user is currently waiting on FD-12 for this panel (or hasn't typed an ID yet), auto-advance to FD-14!
+        if (screenId === 'FD-12') {
+          const cleanId = (manualPanelId || '').trim().toUpperCase();
+          if (!cleanId || cleanId === detectedUid) {
+            setManualPanelId(detectedUid);
+            setPanelNameInput(panelNameInput || 'My Home');
+            setPanelStreetInput(panelStreetInput || user?.street_address || '');
+            setPanelCityInput(panelCityInput || user?.city || 'Lahore');
+            setScreenId('FD-14');
+            return;
+          }
+        }
+        setActivePushBanner({
+          code: 'N-DETECT',
+          title: `🟢 Panel ${detectedUid} Ready to Pair!`,
+          body: `Tap here to pair ${detectedUid} (Main Addr ${lastWsEvent.main_address || '0x01'}) with your account`,
+          tone: 'safe',
+          targetScreen: 'FD-14',
+          detectedPanelUid: detectedUid,
+        });
+      }
+    } else if (ev === 'PAIRING_MODE_ACTIVE') {
       setPanelListening(true);
       if (lastWsEvent.expires_in) setDevicePairTimer(Number(lastWsEvent.expires_in));
+      const pUid = String(lastWsEvent.panel_id || '').toUpperCase();
+      if (lastWsEvent.is_unlinked_panel && pUid) {
+        setDetectedReadyPanel({
+          panel_uid: pUid,
+          main_address: '0x01',
+          source_event: 'PAIRING_MODE_ACTIVE',
+        });
+        setActivePushBanner({
+          code: 'N-PAIR',
+          title: `🟢 Panel ${pUid} is in Pairing Mode!`,
+          body: `Tap to pair Panel ${pUid} directly without typing the ID`,
+          tone: 'safe',
+          targetScreen: 'FD-14',
+          detectedPanelUid: pUid,
+        });
+      } else if (screenId !== 'FD-20') {
+        setActivePushBanner({
+          code: 'N-PAIR',
+          title: `🟢 ${lastWsEvent.panel_name || pUid} is in Sensor Pairing Mode`,
+          body: 'Tap here to open the 60s Sensor Pairing screen',
+          tone: 'safe',
+          targetScreen: 'FD-20',
+        });
+      }
     } else if (ev === 'PAIRING_TIMEOUT' && screenId === 'FD-20') {
       setPanelListening(false);
       setScreenId('FD-21');
     } else if (ev === 'SENSOR_PAIRED') {
       setPanelListening(false);
       if (lastWsEvent.sensor_id) setNewlyPairedSensorId(lastWsEvent.sensor_id);
+      const sAddr = lastWsEvent.sensor_address || '0x01';
+      const pUid = lastWsEvent.panel_id || activePanel?.panel_uid || 'Panel';
       if (screenId === 'FD-20') {
         setScreenId('FD-22');
+      } else {
+        setActivePushBanner({
+          code: 'N-SENSOR',
+          title: `🟢 New Sensor ${sAddr} Paired on ${pUid}!`,
+          body: `Battery: ${lastWsEvent.battery_percent ?? 100}% • Tap here to name this sensor (e.g. Drawing Room)`,
+          tone: 'safe',
+          targetScreen: 'FD-23',
+          sensorId: lastWsEvent.sensor_id,
+          detectedPanelUid: lastWsEvent.is_unlinked_panel ? pUid : null,
+        });
+      }
+    } else if (ev === 'SELF_TEST_RESULT') {
+      showToast(
+        `✓ Self-Test Passed: ${lastWsEvent.sensor_name || lastWsEvent.sensor_address} (Battery ${lastWsEvent.battery_percent ?? 100}%)`
+      );
+      if (screenId === 'FD-27') {
+        setSelfTestPassedCount(sensors.length || 1);
+        setScreenId('FD-28');
       }
     } else if (ev === 'PANEL_ONLINE' && screenId === 'FD-12') {
       const cleanId = (manualPanelId || '').trim().toUpperCase();
@@ -1260,6 +1337,83 @@ export default function MobileUserApp() {
   const lowBatteryDevices = useMemo(() => {
     return sensors.filter((s) => (s.battery_percent ?? 100) <= 20);
   }, [sensors]);
+
+  // Reusable Auto-Detected Ready-to-Pair Panel Card (shown on FD-08, FD-11, FD-15 whenever an unlinked panel is powered ON)
+  const renderAutoDetectedPanelsCard = () => {
+    const candidates = [...unlinkedPanels];
+    if (
+      detectedReadyPanel &&
+      !candidates.some((c) => String(c.panel_uid).toUpperCase() === detectedReadyPanel.panel_uid) &&
+      !panels.some((p) => String(p.panel_uid).toUpperCase() === detectedReadyPanel.panel_uid)
+    ) {
+      candidates.unshift({
+        panel_uid: detectedReadyPanel.panel_uid,
+        main_address: detectedReadyPanel.main_address || '0x01',
+        online: true,
+      });
+    }
+    if (candidates.length === 0) return null;
+
+    return (
+      <View
+        style={{
+          borderRadius: 18,
+          backgroundColor: C.greenSoft,
+          borderWidth: 1.8,
+          borderColor: C.green,
+          padding: 14,
+          marginBottom: 14,
+        }}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+          <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.green }}>
+            🟢 Live Hardware Panel Detected Online
+          </Text>
+          <ASBadge label="Ready to Pair" tone="green" />
+        </View>
+        {candidates.map((cand) => (
+          <View
+            key={cand.panel_uid}
+            style={{
+              borderRadius: 14,
+              backgroundColor: C.white,
+              borderWidth: 1.3,
+              borderColor: C.greenBorder,
+              padding: 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              marginTop: 4,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 15, fontWeight: '900', color: C.ink }}>
+                {cand.panel_uid}
+              </Text>
+              <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                DIP Main Address: {cand.main_address || '0x01'} • Signal Active
+              </Text>
+            </View>
+            <ASButton
+              label="Pair Now"
+              tone="green"
+              height={40}
+              fontSize={13}
+              onPress={() => {
+                setManualPanelId(cand.panel_uid);
+                setPanelNameInput((prev) => prev || 'My Home');
+                setPanelStreetInput((prev) => prev || user?.street_address || '');
+                setPanelCityInput((prev) => prev || user?.city || 'Lahore');
+                setDetectedReadyPanel(null);
+                setScreenId('FD-14');
+              }}
+            />
+          </View>
+        ))}
+      </View>
+    );
+  };
 
   // Top Header for Home Screens (FD-08, FD-15, FD-16)
   const renderHomeHeader = () => (
@@ -1855,11 +2009,24 @@ export default function MobileUserApp() {
         </View>
       )}
 
-      {/* Live Push Notification Banner (N-01..N-05) when triggered by backend events */}
+      {/* Live Push Notification Banner (N-01..N-05 + Live Hardware Auto-Discovery) when triggered by backend events */}
       {activePushBanner && (
         <TouchableOpacity
           onPress={() => {
-            const target = activePushBanner.targetScreen || 'FD-15';
+            const banner = activePushBanner;
+            const target = banner.targetScreen || 'FD-15';
+            if (banner.detectedPanelUid) {
+              setManualPanelId(banner.detectedPanelUid);
+              setPanelNameInput((prev) => prev || 'My Home');
+              setPanelStreetInput((prev) => prev || user?.street_address || '');
+              setPanelCityInput((prev) => prev || user?.city || 'Lahore');
+            }
+            if (banner.sensorId) {
+              setNewlyPairedSensorId(banner.sensorId);
+              setSetupDeviceType('smoke');
+              setSetupFloorName(floors[0]?.floor_name || '1st Floor');
+              setSetupDeviceName('');
+            }
             setActivePushBanner(null);
             setScreenId(target);
           }}
@@ -2431,7 +2598,10 @@ export default function MobileUserApp() {
              ================================================================ */}
           {screenId === 'FD-08' && (
             <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
-              {renderHomeHeader()}
+              <View>
+                {renderHomeHeader()}
+                {renderAutoDetectedPanelsCard()}
+              </View>
 
               <View style={{ alignItems: 'center', marginVertical: 24 }}>
                 <View
@@ -2691,6 +2861,8 @@ export default function MobileUserApp() {
                   autoCapitalize="characters"
                   focus
                 />
+
+                {renderAutoDetectedPanelsCard()}
               </View>
 
               <ASButton
@@ -2923,6 +3095,7 @@ export default function MobileUserApp() {
           {screenId === 'FD-15' && (
             <View>
               {renderHomeHeader()}
+              {renderAutoDetectedPanelsCard()}
               <Text style={{ fontSize: 18, fontWeight: '900', color: C.ink, marginBottom: 12 }}>
                 My Panels
               </Text>
