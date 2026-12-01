@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "591428401079",
+    "project_id": "alert-shepherd",
+    "storage_bucket": "alert-shepherd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:591428401079:android:5d59ff56784b1762009a32",
+        "android_client_info": {
+          "package_name": "pk.smartfire.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCopJukPR2svoNncpnuvDiqIBxzS2YIcmA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

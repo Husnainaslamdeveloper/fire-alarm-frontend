@@ -214,10 +214,19 @@ export async function showLocalSystemNotification({ title, body, channelId = 'fi
 }
 
 // Subscribe to user tapping a system notification in the Android/iOS notification shade or lock screen
+// Also checks cold-launch notification response when the app was completely closed
 export function addNotificationTapListener(callback) {
   if (Platform.OS === 'web') return { remove: () => {} };
   try {
     const Notifications = require('expo-notifications');
+    if (typeof Notifications.getLastNotificationResponseAsync === 'function') {
+      Notifications.getLastNotificationResponseAsync()
+        .then((response) => {
+          const data = response?.notification?.request?.content?.data || null;
+          if (data && typeof callback === 'function') callback(data);
+        })
+        .catch(() => {});
+    }
     return Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response?.notification?.request?.content?.data || {};
       if (typeof callback === 'function') callback(data);

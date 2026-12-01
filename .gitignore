@@ -6,3 +6,5 @@ web-build/
 *.log
 .DS_Store
 Thumbs.db
+fcm-key.json
+*firebase-adminsdk*.json

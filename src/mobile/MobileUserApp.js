@@ -1142,7 +1142,7 @@ export default function MobileUserApp() {
           targetScreen: 'FD-14',
           detectedPanelUid: detectedUid,
         });
-        if (perms.notifications) {
+        if (perms.notifications && !registeredPushTokenRef.current) {
           showLocalSystemNotification({
             title: `🟢 Panel ${detectedUid} Ready to Pair`,
             body: `Tap to pair Panel ${detectedUid} (Main Addr ${lastWsEvent.main_address || '0x01'}) with your account`,
@@ -1198,7 +1198,7 @@ export default function MobileUserApp() {
           sensorId: lastWsEvent.sensor_id,
           detectedPanelUid: lastWsEvent.is_unlinked_panel ? pUid : null,
         });
-        if (perms.notifications) {
+        if (perms.notifications && !registeredPushTokenRef.current) {
           showLocalSystemNotification({
             title: `✅ New Sensor ${sAddr} Paired on ${pUid}`,
             body: `Battery: ${lastWsEvent.battery_percent ?? 100}% • Tap to assign Floor & Name`,
@@ -1246,7 +1246,7 @@ export default function MobileUserApp() {
         tone: 'danger',
         targetScreen: 'FD-29',
       });
-      if (perms.notifications) {
+      if (perms.notifications && !registeredPushTokenRef.current) {
         showLocalSystemNotification({
           title: alarmTitle,
           body: alarmBody,
@@ -1270,7 +1270,7 @@ export default function MobileUserApp() {
         tone: 'danger',
         targetScreen: 'FD-13',
       });
-      if (perms.notifications) {
+      if (perms.notifications && !registeredPushTokenRef.current) {
         showLocalSystemNotification({
           title: offTitle,
           body: offBody,
@@ -1288,7 +1288,7 @@ export default function MobileUserApp() {
         tone: 'safe',
         targetScreen: 'FD-15',
       });
-      if (perms.notifications) {
+      if (perms.notifications && !registeredPushTokenRef.current) {
         showLocalSystemNotification({
           title: onTitle,
           body: onBody,
