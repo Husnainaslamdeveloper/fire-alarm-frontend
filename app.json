@@ -29,9 +29,19 @@
         "CAMERA",
         "ACCESS_FINE_LOCATION",
         "POST_NOTIFICATIONS",
-        "VIBRATE"
+        "VIBRATE",
+        "RECEIVE_BOOT_COMPLETED",
+        "WAKE_LOCK"
       ]
     },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "color": "#DC2626"
+        }
+      ]
+    ],
     "web": {
       "bundler": "metro",
       "name": "Alert Shepherd — Admin Monitoring Console",

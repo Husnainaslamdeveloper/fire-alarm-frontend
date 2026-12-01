@@ -1436,13 +1436,14 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                             }
                             small
                           />
-                          <StatusBadge label={`${p.sensor_count} Sensors`} tone="info" small />
+                          <StatusBadge label={`${p.floor_count || 0} Floors`} tone="muted" small />
+                          <StatusBadge label={`${p.sensor_count || 0} Sensors`} tone="info" small />
                         </View>
                         <Text style={styles.rowSubText}>
                           {p.full_address} • Primary: {p.primary_phone} • Secondary: {p.secondary_phone || '—'}
                         </Text>
                         <Text style={styles.rowMetaText}>
-                          32-Bit Link: {p.link_address_32bit || 'Unlinked'} • Last Seen: {p.last_seen_pkt}
+                          DIP Main Addr: {p.main_address || p.link_address_32bit || '—'} • Last Seen: {p.last_seen_pkt}
                         </Text>
                       </View>
                       <ActionButton

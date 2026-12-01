@@ -331,6 +331,18 @@
           'expo-file-system': { File: function () {}, Paths: {} },
           'expo-camera': { Camera: {}, CameraView: window.__RN_WEB_SHIM__.View, useCameraPermissions: () => [{ granted: false }, () => {}] },
           'expo-location': {},
+          'expo-notifications': {
+            setNotificationHandler: () => {},
+            setNotificationChannelAsync: () => Promise.resolve(),
+            getPermissionsAsync: () => Promise.resolve({ status: 'granted' }),
+            requestPermissionsAsync: () => Promise.resolve({ status: 'granted' }),
+            getExpoPushTokenAsync: () => Promise.resolve({ data: null }),
+            scheduleNotificationAsync: () => Promise.resolve(),
+            addNotificationResponseReceivedListener: () => ({ remove: () => {} }),
+            AndroidImportance: { MAX: 5, HIGH: 4 },
+            AndroidNotificationVisibility: { PUBLIC: 1 },
+            AndroidNotificationPriority: { MAX: 'max' },
+          },
           'react-native-webview': { WebView: window.__RN_WEB_SHIM__.View },
         };
 

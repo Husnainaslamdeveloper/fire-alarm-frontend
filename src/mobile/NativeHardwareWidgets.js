@@ -128,6 +128,105 @@ export async function revokeRealOsPermission() {
   return true;
 }
 
+// ============================================================================
+// REAL ANDROID / iOS SYSTEM NOTIFICATIONS (WhatsApp-style Heads-Up + Lock Screen + Background Push)
+// ============================================================================
+let _notifConfigured = false;
+
+export async function ensureSystemNotificationChannels() {
+  if (Platform.OS === 'web') return;
+  try {
+    const Notifications = require('expo-notifications');
+    if (!_notifConfigured) {
+      _notifConfigured = true;
+      Notifications.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowAlert: true,
+          shouldPlaySound: true,
+          shouldSetBadge: true,
+          shouldShowBanner: true,
+          shouldShowList: true,
+        }),
+      });
+    }
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('fire-alerts', {
+        name: 'Emergency Fire Alarms',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 500, 200, 500, 200, 500],
+        lightColor: '#DC2626',
+        sound: 'default',
+        enableVibrate: true,
+        bypassDnd: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      });
+      await Notifications.setNotificationChannelAsync('panel-status', {
+        name: 'Panel & Sensor Status',
+        importance: Notifications.AndroidImportance.HIGH,
+        vibrationPattern: [0, 250, 150, 250],
+        lightColor: '#2563EB',
+        sound: 'default',
+        enableVibrate: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      });
+    }
+  } catch {}
+}
+
+// Register device with Expo Push Service (FCM/APNs) so notifications arrive even when app is CLOSED
+export async function registerForPushNotificationsAsync() {
+  if (Platform.OS === 'web') return null;
+  try {
+    await ensureSystemNotificationChannels();
+    const Notifications = require('expo-notifications');
+    const perm = await Notifications.getPermissionsAsync();
+    if (perm?.status !== 'granted') return null;
+    const tokenRes = await Notifications.getExpoPushTokenAsync({
+      projectId: '557bd9d8-312c-488a-81c8-133b7bf565b5',
+    });
+    return tokenRes?.data || null;
+  } catch {
+    return null;
+  }
+}
+
+// Fire an immediate Android/iOS system-tray notification (heads-up banner + lock screen + sound + vibration)
+export async function showLocalSystemNotification({ title, body, channelId = 'fire-alerts', data = {} }) {
+  if (Platform.OS === 'web') return false;
+  try {
+    await ensureSystemNotificationChannels();
+    const Notifications = require('expo-notifications');
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: title || 'Alert Shepherd',
+        body: body || '',
+        sound: true,
+        priority: Notifications.AndroidNotificationPriority.MAX,
+        data,
+        ...(Platform.OS === 'android' ? { channelId } : {}),
+      },
+      trigger: null,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Subscribe to user tapping a system notification in the Android/iOS notification shade or lock screen
+export function addNotificationTapListener(callback) {
+  if (Platform.OS === 'web') return { remove: () => {} };
+  try {
+    const Notifications = require('expo-notifications');
+    return Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response?.notification?.request?.content?.data || {};
+      if (typeof callback === 'function') callback(data);
+    });
+  } catch {
+    return { remove: () => {} };
+  }
+}
+
 // Clean city name (e.g. "Lahore District" -> "Lahore", avoids local town/suburb like "Amar Sidhu")
 function cleanCityName(raw) {
   if (!raw) return '';

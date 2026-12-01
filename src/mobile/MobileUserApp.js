@@ -38,6 +38,10 @@ import {
   revokeRealOsPermission,
   openWifiSettings,
   NativeSirenAudioPlayer,
+  ensureSystemNotificationChannels,
+  registerForPushNotificationsAsync,
+  showLocalSystemNotification,
+  addNotificationTapListener,
 } from './NativeHardwareWidgets';
 
 // ============================================================================
@@ -819,6 +823,59 @@ export default function MobileUserApp() {
     }
   };
 
+  // Register real OS Notification Channels + Push Token (for background / app-closed alerts) whenever logged in & notifications allowed
+  const registeredPushTokenRef = useRef('');
+  useEffect(() => {
+    if (!currentUserId || !perms.notifications || Platform.OS === 'web') return;
+    let active = true;
+    (async () => {
+      await ensureSystemNotificationChannels();
+      const token = await registerForPushNotificationsAsync();
+      if (!active || !token || token === registeredPushTokenRef.current) return;
+      registeredPushTokenRef.current = token;
+      try {
+        await fetch(`${apiBase}/user/push-token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: currentUserId,
+            pushToken: token,
+            platform: Platform.OS === 'ios' ? 'iOS' : 'Android',
+            deviceName: Platform.OS === 'ios' ? 'iPhone' : 'Android Phone',
+          }),
+        });
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
+  }, [currentUserId, perms.notifications, apiBase]);
+
+  // Handle tapping a native Android/iOS system notification from lock screen or notification shade
+  useEffect(() => {
+    const sub = addNotificationTapListener((data) => {
+      if (!data) return;
+      if (data.detectedPanelUid) {
+        setManualPanelId(String(data.detectedPanelUid).toUpperCase());
+        setPanelNameInput((prev) => prev || 'My Home');
+        setPanelStreetInput((prev) => prev || user?.street_address || '');
+        setPanelCityInput((prev) => prev || user?.city || 'Lahore');
+      }
+      if (data.sensorId) {
+        setNewlyPairedSensorId(Number(data.sensorId));
+        setSetupDeviceType('smoke');
+        setSetupFloorName(floors[0]?.floor_name || '1st Floor');
+        setSetupDeviceName('');
+      }
+      if (data.targetScreen) {
+        setScreenId(data.targetScreen);
+      }
+    });
+    return () => {
+      if (sub && typeof sub.remove === 'function') sub.remove();
+    };
+  }, [user?.street_address, user?.city, floors]);
+
   // Open QR Scanner directly if Camera is allowed (OS + in-app); otherwise show FD-09 in-app permission screen
   const handleOpenAddPanelScanner = async () => {
     const latest = await syncPermsNow();
@@ -942,8 +999,11 @@ export default function MobileUserApp() {
   const history = mobileData?.history || [];
   const devices = mobileData?.devices || [];
   const unlinkedPanels = useMemo(() => {
-    return (mobileData?.unlinkedPanels || []).filter((up) => up.online || up.status === 'Working');
-  }, [mobileData?.unlinkedPanels]);
+    const ownedUids = new Set(panels.map((p) => String(p.panel_uid || '').toUpperCase()));
+    return (mobileData?.unlinkedPanels || []).filter(
+      (up) => Boolean(up.online) && !ownedUids.has(String(up.panel_uid || '').toUpperCase())
+    );
+  }, [mobileData?.unlinkedPanels, panels]);
   const [detectedReadyPanel, setDetectedReadyPanel] = useState(null);
 
   // Per-Panel Access Role ('primary' | 'secondary' | 'guest') specific to the currently selected panel!
@@ -1082,6 +1142,14 @@ export default function MobileUserApp() {
           targetScreen: 'FD-14',
           detectedPanelUid: detectedUid,
         });
+        if (perms.notifications) {
+          showLocalSystemNotification({
+            title: `🟢 Panel ${detectedUid} Ready to Pair`,
+            body: `Tap to pair Panel ${detectedUid} (Main Addr ${lastWsEvent.main_address || '0x01'}) with your account`,
+            channelId: 'panel-status',
+            data: { targetScreen: 'FD-14', detectedPanelUid: detectedUid },
+          });
+        }
       }
     } else if (ev === 'PAIRING_MODE_ACTIVE') {
       setPanelListening(true);
@@ -1130,14 +1198,26 @@ export default function MobileUserApp() {
           sensorId: lastWsEvent.sensor_id,
           detectedPanelUid: lastWsEvent.is_unlinked_panel ? pUid : null,
         });
+        if (perms.notifications) {
+          showLocalSystemNotification({
+            title: `✅ New Sensor ${sAddr} Paired on ${pUid}`,
+            body: `Battery: ${lastWsEvent.battery_percent ?? 100}% • Tap to assign Floor & Name`,
+            channelId: 'panel-status',
+            data: { targetScreen: 'FD-23', sensorId: lastWsEvent.sensor_id },
+          });
+        }
       }
     } else if (ev === 'SELF_TEST_RESULT') {
       showToast(
         `✓ Self-Test Passed: ${lastWsEvent.sensor_name || lastWsEvent.sensor_address} (Battery ${lastWsEvent.battery_percent ?? 100}%)`
       );
-      if (screenId === 'FD-27') {
-        setSelfTestPassedCount(sensors.length || 1);
-        setScreenId('FD-28');
+      if (perms.notifications) {
+        showLocalSystemNotification({
+          title: `🧪 Self-Test Passed — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'}`,
+          body: `${lastWsEvent.sensor_name || lastWsEvent.sensor_address} verified • Battery ${lastWsEvent.battery_percent ?? 100}%`,
+          channelId: 'panel-status',
+          data: { targetScreen: 'FD-27' },
+        });
       }
     } else if (ev === 'PANEL_ONLINE' && screenId === 'FD-12') {
       const cleanId = (manualPanelId || '').trim().toUpperCase();
@@ -1153,17 +1233,27 @@ export default function MobileUserApp() {
       } else {
         setSirenPlaying(false);
       }
+      const alarmTitle = `🔥 FIRE ALARM — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} (${
+        lastWsEvent.city || activePanel?.city || 'Lahore'
+      })`;
+      const alarmBody = `${lastWsEvent.floor_name || '1st Floor'} • ${
+        lastWsEvent.sensor_name || 'Sensor'
+      } triggered!`;
       setActivePushBanner({
         code: lastWsEvent.device_type === 'call' ? 'N-02' : 'N-01',
-        title: `FIRE ALARM — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} (${
-          lastWsEvent.city || activePanel?.city || 'Lahore'
-        })`,
-        body: `${lastWsEvent.floor_name || '1st Floor'} • ${
-          lastWsEvent.sensor_name || 'Sensor'
-        } triggered!`,
+        title: alarmTitle,
+        body: alarmBody,
         tone: 'danger',
         targetScreen: 'FD-29',
       });
+      if (perms.notifications) {
+        showLocalSystemNotification({
+          title: alarmTitle,
+          body: alarmBody,
+          channelId: 'fire-alerts',
+          data: { targetScreen: 'FD-29', panelUid: lastWsEvent.panel_id },
+        });
+      }
       setScreenId('FD-29');
     } else if (ev === 'SIREN_SILENCED') {
       setSirenPlaying(false);
@@ -1171,21 +1261,41 @@ export default function MobileUserApp() {
         setScreenId('FD-30');
       }
     } else if (ev === 'PANEL_OFFLINE') {
+      const offTitle = `🔴 Panel Offline — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'}`;
+      const offBody = 'Panel disconnected from power or Wi-Fi (red LED blinks every 10s)';
       setActivePushBanner({
         code: 'N-04',
-        title: `Panel Offline — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'}`,
-        body: 'Panel disconnected from Wi-Fi (red LED blinks every 10s)',
+        title: offTitle,
+        body: offBody,
         tone: 'danger',
         targetScreen: 'FD-13',
       });
+      if (perms.notifications) {
+        showLocalSystemNotification({
+          title: offTitle,
+          body: offBody,
+          channelId: 'fire-alerts',
+          data: { targetScreen: 'FD-13', panelUid: lastWsEvent.panel_id },
+        });
+      }
     } else if (ev === 'PANEL_ONLINE') {
+      const onTitle = '🟢 Panel Back Online';
+      const onBody = `${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} panel reconnected to Wi-Fi`;
       setActivePushBanner({
         code: 'N-05',
-        title: 'Panel Back Online',
-        body: `${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} panel reconnected to Wi-Fi`,
+        title: onTitle,
+        body: onBody,
         tone: 'safe',
         targetScreen: 'FD-15',
       });
+      if (perms.notifications) {
+        showLocalSystemNotification({
+          title: onTitle,
+          body: onBody,
+          channelId: 'panel-status',
+          data: { targetScreen: 'FD-15', panelUid: lastWsEvent.panel_id },
+        });
+      }
     } else if (ev === 'PANEL_ACTIVITY_ALERT') {
       setActivePushBanner({
         code: 'N-03',
@@ -1194,6 +1304,14 @@ export default function MobileUserApp() {
         tone: 'warning',
         targetScreen: 'FD-19',
       });
+      if (perms.notifications) {
+        showLocalSystemNotification({
+          title: lastWsEvent.title || 'Panel Activity Alert',
+          body: lastWsEvent.body || 'A Secondary user performed an operation on your panel',
+          channelId: 'panel-status',
+          data: { targetScreen: 'FD-19' },
+        });
+      }
     } else if (ev === 'PANEL_ACCESS_UPDATED') {
       showToast(`Access granted to ${lastWsEvent.panel_name || 'Panel'} as ${(lastWsEvent.access_role || 'secondary').toUpperCase()}`);
     }
@@ -1202,9 +1320,13 @@ export default function MobileUserApp() {
   // 3. Live Device Pairing Detection during FD-20 (60s Timer — REST fallback)
   useEffect(() => {
     if (screenId === 'FD-20' && sensors.length > sensorCountBeforePairRef.current) {
+      const newest = sensors.find((s) => s.is_unnamed) || sensors[sensors.length - 1];
+      if (newest?.id && !newlyPairedSensorId) {
+        setNewlyPairedSensorId(newest.id);
+      }
       setScreenId('FD-22');
     }
-  }, [screenId, sensors.length]);
+  }, [screenId, sensors, newlyPairedSensorId]);
 
   // 60-Second Countdown Timers for FD-07 (OTP), FD-12 (Panel Pairing), FD-20 (Device Pairing)
   useEffect(() => {
@@ -1281,70 +1403,71 @@ export default function MobileUserApp() {
     }
   }, [screenId, floors]);
 
-  // Animate FD-27 (System Self-Test: strictly Waiting -> Passed on real paired devices)
+  // FD-27 Real Hardware Self-Test Watcher (NO fake auto-pass — strictly waits for real SELF_TEST_RESULT from physical hardware)
   useEffect(() => {
-    if (screenId === 'FD-27') {
-      const total = sensors.length;
-      setLastTestTotal(total);
-      if (total === 0) {
-        setSelfTestPassedCount(0);
-        const tEmpty = setTimeout(() => setScreenId('FD-28'), 900);
-        return () => clearTimeout(tEmpty);
-      }
-      setSelfTestPassedCount(Math.max(1, Math.floor(total / 2)));
-      const t1 = setTimeout(() => {
-        setSelfTestPassedCount(total);
-      }, 1100);
-      const t2 = setTimeout(() => {
-        setScreenId('FD-28');
-      }, 2000);
-      return () => {
-        clearTimeout(t1);
-        clearTimeout(t2);
-      };
+    if (screenId !== 'FD-27') return;
+    const total = sensors.length;
+    setLastTestTotal(total);
+    const realPassed = sensors.filter((s) => s.last_test_result === 'Passed').length;
+    setSelfTestPassedCount(realPassed);
+    if (total > 0 && realPassed >= total) {
+      const tDone = setTimeout(() => setScreenId('FD-28'), 700);
+      return () => clearTimeout(tDone);
     }
-  }, [screenId, sensors.length]);
+  }, [screenId, sensors]);
 
   // Group real paired devices floor-wise from SQLite database (Zero mock sensors)
   const floorGroups = useMemo(() => {
     if (!floors.length && !sensors.length) return [];
+    const mapItem = (s, flName) => ({
+      id: s.id,
+      type: s.device_type || 'smoke',
+      typeLabel: s.device_type_label || 'Smoke Sensor',
+      name: s.display_name || s.room_name || 'Smoke Sensor',
+      sensorUid:
+        s.sensor_uid ||
+        `${activePanel?.panel_uid || 'ASPNL000000'}-S${String(s.hex_address || '01').padStart(2, '0')}`,
+      hexAddress: s.hex_address || '01',
+      floorName: flName,
+      battery: s.battery_percent ?? 100,
+      lowBatt: (s.battery_percent ?? 100) <= 20,
+      isNew: lastAddedDevice && lastAddedDevice.id === s.id,
+    });
     const groups = floors
       .map((fl) => {
         const flItems = sensors.filter((s) => s.floor_id === fl.id);
         return {
           id: fl.id,
           floorName: fl.floor_name,
-          items: flItems.map((s) => ({
-            id: s.id,
-            type: s.device_type || 'smoke',
-            typeLabel: s.device_type_label || 'Smoke Sensor',
-            name: s.display_name || s.room_name || 'Smoke Sensor',
-            sensorUid:
-              s.sensor_uid ||
-              `${activePanel?.panel_uid || 'ASPNL000000'}-S${String(s.hex_address || '01').padStart(2, '0')}`,
-            hexAddress: s.hex_address || '01',
-            floorName: fl.floor_name,
-            battery: s.battery_percent ?? 100,
-            lowBatt: (s.battery_percent ?? 100) <= 20,
-            isNew: lastAddedDevice && lastAddedDevice.id === s.id,
-          })),
+          items: flItems.map((s) => mapItem(s, fl.floor_name)),
         };
       })
       .filter((g) => g.items.length > 0);
+    // Also show any newly paired hardware sensors that haven't been assigned to a floor yet
+    const floorIdSet = new Set(floors.map((f) => f.id));
+    const unassigned = sensors.filter((s) => !s.floor_id || !floorIdSet.has(s.floor_id));
+    if (unassigned.length > 0) {
+      groups.push({
+        id: 'unassigned',
+        floorName: 'Unassigned Floor',
+        items: unassigned.map((s) => mapItem(s, 'Unassigned Floor')),
+      });
+    }
     return groups;
-  }, [floors, sensors, lastAddedDevice]);
+  }, [floors, sensors, lastAddedDevice, activePanel?.panel_uid]);
 
   const lowBatteryDevices = useMemo(() => {
     return sensors.filter((s) => (s.battery_percent ?? 100) <= 20);
   }, [sensors]);
 
   // Reusable Auto-Detected Ready-to-Pair Panel Card (shown on FD-08, FD-11, FD-15 whenever an unlinked panel is powered ON)
-  const renderAutoDetectedPanelsCard = () => {
-    const candidates = [...unlinkedPanels];
+  const renderAutoDetectedPanelsCard = (allowSuppressed = false) => {
+    const ownedUids = new Set(panels.map((p) => String(p.panel_uid || '').toUpperCase()));
+    const candidates = unlinkedPanels.filter((up) => allowSuppressed || !up.suppressed);
     if (
       detectedReadyPanel &&
       !candidates.some((c) => String(c.panel_uid).toUpperCase() === detectedReadyPanel.panel_uid) &&
-      !panels.some((p) => String(p.panel_uid).toUpperCase() === detectedReadyPanel.panel_uid)
+      !ownedUids.has(detectedReadyPanel.panel_uid)
     ) {
       candidates.unshift({
         panel_uid: detectedReadyPanel.panel_uid,
@@ -1365,11 +1488,26 @@ export default function MobileUserApp() {
           marginBottom: 14,
         }}
       >
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-          <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.green }}>
-            🟢 Live Hardware Panel Detected Online
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            marginBottom: 8,
+          }}
+        >
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+            style={{ fontSize: 13.5, fontWeight: '900', color: C.green, flex: 1, minWidth: 0 }}
+          >
+            🟢 Panel Detected Online
           </Text>
-          <ASBadge label="Ready to Pair" tone="green" />
+          <View style={{ flexShrink: 0 }}>
+            <ASBadge label="Ready to Pair" tone="green" />
+          </View>
         </View>
         {candidates.map((cand) => (
           <View
@@ -1387,28 +1525,30 @@ export default function MobileUserApp() {
               marginTop: 4,
             }}
           >
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 15, fontWeight: '900', color: C.ink }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text numberOfLines={1} style={{ fontSize: 15, fontWeight: '900', color: C.ink }}>
                 {cand.panel_uid}
               </Text>
               <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
-                DIP Main Address: {cand.main_address || '0x01'} • Signal Active
+                DIP Addr: {cand.main_address || '0x01'} • Signal Active
               </Text>
             </View>
-            <ASButton
-              label="Pair Now"
-              tone="green"
-              height={40}
-              fontSize={13}
-              onPress={() => {
-                setManualPanelId(cand.panel_uid);
-                setPanelNameInput((prev) => prev || 'My Home');
-                setPanelStreetInput((prev) => prev || user?.street_address || '');
-                setPanelCityInput((prev) => prev || user?.city || 'Lahore');
-                setDetectedReadyPanel(null);
-                setScreenId('FD-14');
-              }}
-            />
+            <View style={{ flexShrink: 0 }}>
+              <ASButton
+                label="Pair Now"
+                tone="green"
+                height={38}
+                fontSize={13}
+                onPress={() => {
+                  setManualPanelId(cand.panel_uid);
+                  setPanelNameInput((prev) => prev || 'My Home');
+                  setPanelStreetInput((prev) => prev || user?.street_address || '');
+                  setPanelCityInput((prev) => prev || user?.city || 'Lahore');
+                  setDetectedReadyPanel(null);
+                  setScreenId('FD-14');
+                }}
+              />
+            </View>
           </View>
         ))}
       </View>
@@ -1613,6 +1753,57 @@ export default function MobileUserApp() {
             )
           )}
 
+          {/* Live Hardware Panel Connectivity Status Pill */}
+          {activePanel && (
+            <View
+              style={{
+                borderRadius: 12,
+                backgroundColor:
+                  activePanel.status === 'In Alarm'
+                    ? C.redSoft
+                    : activePanel.status === 'Offline'
+                    ? C.redSoft
+                    : C.greenSoft,
+                borderWidth: 1.3,
+                borderColor:
+                  activePanel.status === 'In Alarm' || activePanel.status === 'Offline'
+                    ? C.redBorder
+                    : C.greenBorder,
+                paddingVertical: 8,
+                paddingHorizontal: 12,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                marginBottom: 12,
+              }}
+            >
+              <Text
+                numberOfLines={1}
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: '800',
+                  color:
+                    activePanel.status === 'In Alarm' || activePanel.status === 'Offline'
+                      ? C.red
+                      : C.green,
+                  flex: 1,
+                }}
+              >
+                {activePanel.status === 'In Alarm'
+                  ? `🔥 Panel In Alarm • ${activePanel.panel_uid}`
+                  : activePanel.status === 'Offline'
+                  ? `🔴 Panel Offline • Power Off / No Wi-Fi`
+                  : `🟢 Panel Online • ${activePanel.panel_uid}`}
+              </Text>
+              {activePanel.main_address ? (
+                <Text style={{ fontSize: 11, fontWeight: '700', color: C.sub, flexShrink: 0 }}>
+                  Addr {activePanel.main_address}
+                </Text>
+              ) : null}
+            </View>
+          )}
+
           {/* Guest Mode Banner (FD-38) */}
           {isGuest && (
             <View
@@ -1774,20 +1965,21 @@ export default function MobileUserApp() {
                         setScreenId('FD-25');
                       }}
                       style={{
-                        minHeight: 62,
+                        minHeight: 68,
                         borderRadius: 16,
                         backgroundColor: item.isNew ? C.greenSoft : C.white,
                         borderWidth: item.isNew || item.lowBatt ? 1.8 : 1.3,
                         borderColor: item.isNew ? C.green : item.lowBatt ? C.redBorder : C.border,
-                        paddingHorizontal: 14,
-                        paddingVertical: 10,
+                        paddingHorizontal: 13,
+                        paddingVertical: 11,
                         flexDirection: 'row',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        gap: 10,
                         marginBottom: 8,
                       }}
                     >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1, minWidth: 0 }}>
                         <View
                           style={{
                             width: 38,
@@ -1796,24 +1988,31 @@ export default function MobileUserApp() {
                             backgroundColor: iconBg,
                             alignItems: 'center',
                             justifyContent: 'center',
+                            flexShrink: 0,
                           }}
                         >
                           <DeviceTypeIcon type={item.type} color={iconFg} />
                         </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={{ fontSize: 14.5, fontWeight: '800', color: C.ink }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text
+                            numberOfLines={2}
+                            style={{ fontSize: 14.5, fontWeight: '800', color: C.ink, lineHeight: 19 }}
+                          >
                             {item.name}
                           </Text>
-                          <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                          <Text
+                            numberOfLines={2}
+                            style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2, lineHeight: 16 }}
+                          >
                             {item.typeLabel} • {item.sensorUid} • {fl.floorName}
                           </Text>
                         </View>
                       </View>
 
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        {item.isNew && <ASBadge label="New" tone="green" />}
-                        {item.lowBatt && <ASBadge label="Low Battery" tone="red" />}
+                      <View style={{ alignItems: 'flex-end', justifyContent: 'center', gap: 5, flexShrink: 0 }}>
                         <ASBattery pct={item.battery} />
+                        {item.lowBatt && <ASBadge label="Low Battery" tone="red" />}
+                        {item.isNew && !item.lowBatt && <ASBadge label="New" tone="green" />}
                       </View>
                     </TouchableOpacity>
                   );
@@ -2213,14 +2412,12 @@ export default function MobileUserApp() {
                           const firstPid = hasPanels ? bJson.panels[0].id : null;
                           await loginSession(res.user.id, firstPid);
                           setScreenId(hasPanels ? 'FD-15' : 'FD-08');
-                          runSequentialPermissionsOnboarding(false);
                           return;
                         } catch {
                           await loginSession(res.user.id, null);
                         }
                       }
                       setScreenId('FD-08');
-                      runSequentialPermissionsOnboarding(false);
                     } catch {}
                   }}
                 />
@@ -2586,7 +2783,6 @@ export default function MobileUserApp() {
                     }
                     showToast('Account verified!');
                     setScreenId('FD-08');
-                    runSequentialPermissionsOnboarding(false);
                   } catch {}
                 }}
               />
@@ -2600,7 +2796,7 @@ export default function MobileUserApp() {
             <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
               <View>
                 {renderHomeHeader()}
-                {renderAutoDetectedPanelsCard()}
+                {renderAutoDetectedPanelsCard(false)}
               </View>
 
               <View style={{ alignItems: 'center', marginVertical: 24 }}>
@@ -2862,7 +3058,7 @@ export default function MobileUserApp() {
                   focus
                 />
 
-                {renderAutoDetectedPanelsCard()}
+                {renderAutoDetectedPanelsCard(true)}
               </View>
 
               <ASButton
@@ -3123,15 +3319,19 @@ export default function MobileUserApp() {
                 panels.map((p, i) => {
                   const isSelected = activePanel ? activePanel.id === p.id : i === 0;
                   const pCity = p.city || user?.city || 'Lahore';
-                  const fCnt = p.floor_count ?? 2;
+                  const fCnt = p.floor_count ?? 0;
                   const sCnt = p.sensor_count ?? 0;
+                  const isOffline = p.status === 'Offline' || p.is_online === false;
+                  const isAlarm = p.status === 'In Alarm';
+                  const statusLabel = isAlarm ? '🔥 In Alarm' : isOffline ? '● Offline' : '● Online';
+                  const statusTone = isAlarm || isOffline ? 'red' : 'green';
                   const pRole = p.my_role || 'primary';
                   const roleLabel =
                     pRole === 'primary'
-                      ? 'Primary (Owner)'
+                      ? 'Primary'
                       : pRole === 'secondary'
                       ? 'Secondary'
-                      : 'Guest (View-Only)';
+                      : 'Guest';
                   const roleTone =
                     pRole === 'primary' ? 'blue' : pRole === 'secondary' ? 'green' : 'amber';
 
@@ -3143,7 +3343,7 @@ export default function MobileUserApp() {
                       onPress={() => {
                         setSelectedPanelId(p.id);
                         setFloorFilter('All');
-                        if (p.status === 'Offline') {
+                        if (isOffline) {
                           setScreenId('FD-13');
                         } else if (pRole === 'guest') {
                           setScreenId('FD-38');
@@ -3165,52 +3365,65 @@ export default function MobileUserApp() {
                       }}
                       style={{
                         borderRadius: 18,
-                        backgroundColor: C.white,
-                        borderWidth: isSelected ? 2.2 : 1.4,
-                        borderColor: isSelected ? C.blue : C.border,
-                        padding: 16,
+                        backgroundColor: isOffline ? '#FFF5F5' : C.white,
+                        borderWidth: isSelected || isOffline || isAlarm ? 2 : 1.4,
+                        borderColor: isAlarm || isOffline ? C.red : isSelected ? C.blue : C.border,
+                        padding: 15,
                         marginBottom: 14,
                         flexDirection: 'row',
                         alignItems: 'center',
                         justifyContent: 'space-between',
                       }}
                     >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 }}>
                         <View
                           style={{
-                            width: 48,
-                            height: 48,
-                            borderRadius: 24,
-                            backgroundColor: C.redSoft,
+                            width: 46,
+                            height: 46,
+                            borderRadius: 23,
+                            backgroundColor: isOffline || isAlarm ? C.redSoft : C.greenSoft,
                             alignItems: 'center',
                             justifyContent: 'center',
+                            flexShrink: 0,
                           }}
                         >
-                          <Text style={{ fontSize: 22 }}>🛡️</Text>
+                          <Text style={{ fontSize: 21 }}>{isOffline ? '📡' : isAlarm ? '🔥' : '🛡️'}</Text>
                         </View>
-                        <View style={{ flex: 1 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <Text style={{ fontSize: 17.5, fontWeight: '900', color: C.ink }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <Text numberOfLines={1} style={{ fontSize: 16.5, fontWeight: '900', color: C.ink }}>
                               {p.panel_name}
                             </Text>
+                            <ASBadge label={statusLabel} tone={statusTone} />
                             <ASBadge label={roleLabel} tone={roleTone} />
                           </View>
-                          <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.blue, marginTop: 3 }}>
-                            {p.panel_uid} • {pCity} • {fCnt} {fCnt === 1 ? 'Floor' : 'Floors'} • {sCnt} Devices
+                          <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.blue, marginTop: 4 }}>
+                            {p.panel_uid} • {pCity} • {fCnt} {fCnt === 1 ? 'Floor' : 'Floors'} • {sCnt}{' '}
+                            {sCnt === 1 ? 'Device' : 'Devices'}
                           </Text>
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: C.sub, marginTop: 6 }}>
-                            {pRole === 'primary'
-                              ? '1 Tap: View Sensors   •   Press & Hold: Panel Settings'
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: '700',
+                              color: isOffline ? C.red : C.sub,
+                              marginTop: 5,
+                            }}
+                          >
+                            {isOffline
+                              ? 'Panel Powered Off / No Wi-Fi • Press & Hold: Settings'
+                              : pRole === 'primary'
+                              ? '1 Tap: View Sensors • Press & Hold: Panel Settings'
                               : `Primary Owner: ${p.primary_owner_name || p.primary_owner_email || 'Owner'}`}
                           </Text>
                         </View>
                       </View>
                       <Text
                         style={{
-                          fontSize: 26,
+                          fontSize: 24,
                           fontWeight: '700',
-                          color: isSelected ? C.blue : C.muted,
-                          marginLeft: 8,
+                          color: isOffline ? C.red : isSelected ? C.blue : C.muted,
+                          marginLeft: 6,
+                          flexShrink: 0,
                         }}
                       >
                         ›
@@ -3532,8 +3745,12 @@ export default function MobileUserApp() {
                             const res = await apiRequest(`/panels/${activePanel.id}`, 'DELETE', {
                               userId: currentUserId,
                             });
-                            showToast('Panel removed from your account');
+                            setDetectedReadyPanel(null);
+                            setActivePushBanner(null);
+                            setHeldPanel(null);
                             const remaining = res?.panels || [];
+                            setSelectedPanelId(remaining[0]?.id || null);
+                            showToast('Panel removed from your account');
                             setScreenId(remaining.length > 0 ? 'FD-15' : 'FD-08');
                             return;
                           } else {
@@ -3736,6 +3953,40 @@ export default function MobileUserApp() {
             <View>
               {renderTopBar('Device Setup', () => setScreenId('FD-19'))}
 
+              {(() => {
+                const targetSensor =
+                  sensors.find((s) => s.id === newlyPairedSensorId) ||
+                  sensors.find((s) => s.is_unnamed) ||
+                  sensors[sensors.length - 1] ||
+                  null;
+                return targetSensor ? (
+                  <View
+                    style={{
+                      borderRadius: 14,
+                      backgroundColor: C.greenSoft,
+                      borderWidth: 1.4,
+                      borderColor: C.greenBorder,
+                      padding: 12,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      marginBottom: 14,
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.green }}>
+                        ✓ Hardware Sensor Paired
+                      </Text>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: C.sub, marginTop: 2 }}>
+                        ID: {targetSensor.sensor_uid} • Addr 0x{targetSensor.hex_address}
+                      </Text>
+                    </View>
+                    <ASBattery pct={targetSensor.battery_percent ?? 100} />
+                  </View>
+                ) : null;
+              })()}
+
               <DeviceTypeDropdown
                 selectedType={setupDeviceType}
                 onSelectType={setSetupDeviceType}
@@ -3786,35 +4037,28 @@ export default function MobileUserApp() {
                 disabled={!setupDeviceName.trim() || !setupFloorName.trim()}
                 onPress={async () => {
                   try {
-                    if (newlyPairedSensorId) {
-                      await apiRequest(`/sensors/${newlyPairedSensorId}`, 'PUT', {
-                        userId: currentUserId,
-                        floorName: setupFloorName.trim(),
-                        roomName: setupDeviceName.trim(),
-                        deviceType: setupDeviceType,
-                      });
-                      setLastAddedDevice({
-                        id: newlyPairedSensorId,
-                        name: setupDeviceName.trim(),
-                        floorName: setupFloorName.trim(),
-                      });
-                      setNewlyPairedSensorId(null);
-                    } else {
-                      const res = await apiRequest('/sensors/pair', 'POST', {
-                        userId: currentUserId,
-                        panelId: activePanel?.id,
-                        floorName: setupFloorName.trim(),
-                        roomName: setupDeviceName.trim(),
-                        deviceType: setupDeviceType,
-                      });
-                      if (res?.sensor) {
-                        setLastAddedDevice({
-                          id: res.sensor.id,
-                          name: res.sensor.display_name,
-                          floorName: res.sensor.floor_name || setupFloorName.trim(),
-                        });
-                      }
+                    const targetSensorId =
+                      newlyPairedSensorId ||
+                      sensors.find((s) => s.is_unnamed)?.id ||
+                      sensors[sensors.length - 1]?.id ||
+                      null;
+                    if (!targetSensorId) {
+                      showToast('No hardware sensor detected yet. Press the physical sensor button first.', 'danger');
+                      setScreenId('FD-19');
+                      return;
                     }
+                    await apiRequest(`/sensors/${targetSensorId}`, 'PUT', {
+                      userId: currentUserId,
+                      floorName: setupFloorName.trim(),
+                      roomName: setupDeviceName.trim(),
+                      deviceType: setupDeviceType,
+                    });
+                    setLastAddedDevice({
+                      id: targetSensorId,
+                      name: setupDeviceName.trim(),
+                      floorName: setupFloorName.trim(),
+                    });
+                    setNewlyPairedSensorId(null);
                     // Send CMD: EXIT_PAIRING_MODE to panel after saving device mapping
                     if (activePanel?.id) {
                       sendWsCommand({
@@ -4050,6 +4294,18 @@ export default function MobileUserApp() {
                   <Text style={{ fontSize: 22, fontWeight: '900', color: C.ink, marginTop: 16 }}>
                     System Self-Test
                   </Text>
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: '600',
+                      color: C.sub,
+                      textAlign: 'center',
+                      marginTop: 6,
+                      paddingHorizontal: 10,
+                    }}
+                  >
+                    Panel is entering Test Mode. Press the physical button on each sensor to verify live signal &amp; battery %.
+                  </Text>
 
                   <View
                     style={{
@@ -4066,7 +4322,7 @@ export default function MobileUserApp() {
                         width:
                           sensors.length > 0
                             ? `${Math.round((selfTestPassedCount / sensors.length) * 100)}%`
-                            : '60%',
+                            : '0%',
                         height: '100%',
                         borderRadius: 5,
                         backgroundColor: C.blue,
@@ -4075,36 +4331,44 @@ export default function MobileUserApp() {
                   </View>
                 </View>
 
-                {sensors.map((s, idx) => {
-                  const isPassed = idx < selfTestPassedCount;
+                {sensors.map((s) => {
+                  const isPassed = s.last_test_result === 'Passed';
                   return (
                     <View
                       key={s.id}
                       style={{
-                        height: 48,
+                        minHeight: 52,
                         borderRadius: 12,
-                        backgroundColor: C.softBg,
+                        backgroundColor: isPassed ? C.greenSoft : C.softBg,
                         borderWidth: 1.3,
-                        borderColor: C.border,
-                        paddingHorizontal: 16,
+                        borderColor: isPassed ? C.greenBorder : C.border,
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
                         flexDirection: 'row',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        gap: 8,
                         marginBottom: 10,
                       }}
                     >
-                      <Text style={{ fontSize: 13.5, fontWeight: '700', color: C.ink }}>
-                        {s.floor_name} • {s.display_name}
-                      </Text>
-                      {/* Strictly ONLY "Passed" or "Waiting" */}
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text numberOfLines={1} style={{ fontSize: 13.5, fontWeight: '800', color: C.ink }}>
+                          {s.floor_name} • {s.display_name}
+                        </Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                          Addr 0x{s.hex_address} • Battery {s.battery_percent ?? '—'}%
+                        </Text>
+                      </View>
+                      {/* Strictly ONLY real hardware "Passed" or "Waiting" */}
                       <Text
                         style={{
                           fontSize: 13.5,
                           fontWeight: '900',
                           color: isPassed ? C.green : C.muted,
+                          flexShrink: 0,
                         }}
                       >
-                        {isPassed ? 'Passed' : 'Waiting'}
+                        {isPassed ? '✓ Passed' : 'Waiting…'}
                       </Text>
                     </View>
                   );
