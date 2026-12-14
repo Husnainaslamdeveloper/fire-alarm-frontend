@@ -77,6 +77,8 @@ export function LabeledInput({
   placeholder,
   secureTextEntry = false,
   editable = true,
+  required = false,
+  optional = false,
   rightTag = null,
   onRightTagPress = null,
   errorText = '',
@@ -85,10 +87,16 @@ export function LabeledInput({
 }) {
   return (
     <View style={styles.inputGroup}>
-      <View style={styles.inputLabelRow}>
-        <Text style={styles.inputLabel}>{label}</Text>
-        {validText ? <Text style={styles.validText}>{validText}</Text> : null}
-      </View>
+      {label ? (
+        <View style={styles.inputLabelRow}>
+          <Text style={styles.inputLabel}>
+            {label}
+            {required ? <Text style={{ color: '#ef4444', fontWeight: '900' }}> *</Text> : null}
+            {optional ? <Text style={{ color: COLORS.textMuted, fontWeight: '600' }}> (Optional)</Text> : null}
+          </Text>
+          {validText ? <Text style={styles.validText}>{validText}</Text> : null}
+        </View>
+      ) : null}
       <View
         style={[
           styles.inputBox,

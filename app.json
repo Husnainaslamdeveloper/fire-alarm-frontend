@@ -32,14 +32,19 @@
         "POST_NOTIFICATIONS",
         "VIBRATE",
         "RECEIVE_BOOT_COMPLETED",
-        "WAKE_LOCK"
+        "WAKE_LOCK",
+        "USE_FULL_SCREEN_INTENT",
+        "ACCESS_NOTIFICATION_POLICY"
       ]
     },
     "plugins": [
       [
         "expo-notifications",
         {
-          "color": "#DC2626"
+          "color": "#DC2626",
+          "sounds": [
+            "./assets/siren.wav"
+          ]
         }
       ]
     ],

@@ -347,6 +347,75 @@ function ASButton({ label, onPress, tone = 'blue', disabled = false, loading = f
   );
 }
 
+// ============================================================================
+// CLIENT-SIDE INPUT VALIDATORS (Mirror Backend Rules for Instant UX)
+// ============================================================================
+const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/u;
+
+function hasEmojiClient(val) {
+  return EMOJI_RE.test(String(val || ''));
+}
+
+function validateEmailClient(email) {
+  const s = String(email || '').trim().toLowerCase();
+  if (!s) return 'Email address is required.';
+  if (/\s/.test(s) || hasEmojiClient(s)) return 'Email cannot contain spaces or emojis.';
+  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s)) {
+    return 'Please enter a valid email address (e.g. name@gmail.com).';
+  }
+  return null;
+}
+
+function validateFullNameClient(name) {
+  const s = String(name || '').trim();
+  if (!s) return 'Full Name is required.';
+  if (s.length < 2 || s.length > 20) return 'Full Name must be between 2 and 20 characters.';
+  if (hasEmojiClient(s)) return 'Full Name cannot contain emojis.';
+  if (/^\d+$/.test(s)) return 'Full Name cannot contain only numbers.';
+  if (!/^[A-Za-z][A-Za-z\s.'-]{1,19}$/.test(s)) {
+    return 'Full Name can only contain letters, spaces, dots, or hyphens.';
+  }
+  return null;
+}
+
+function validatePasswordClient(pass) {
+  const p = String(pass || '');
+  if (!p) return 'Password is required.';
+  if (/\s/.test(p)) return 'Password cannot contain spaces.';
+  if (p.length < 8) return 'Password must be at least 8 characters.';
+  if (p.length > 64) return 'Password cannot exceed 64 characters.';
+  return null;
+}
+
+function normalizePkPhoneClient(phone) {
+  let digits = String(phone || '').replace(/[\s\-()]/g, '');
+  if (digits.startsWith('0092')) digits = '+92' + digits.slice(4);
+  else if (digits.startsWith('92') && digits.length === 12) digits = '+' + digits;
+  else if (digits.startsWith('03') && digits.length === 11) digits = '+92' + digits.slice(1);
+  return digits;
+}
+
+function validatePkPhoneClient(phone, required = true) {
+  const raw = String(phone || '').trim();
+  if (!raw) return required ? 'Phone number is required.' : null;
+  if (hasEmojiClient(raw) || /[A-Za-z]/.test(raw)) {
+    return 'Phone number can only contain digits (e.g. +92 300 1234567).';
+  }
+  const norm = normalizePkPhoneClient(raw);
+  if (!/^\+923\d{9}$/.test(norm)) {
+    return 'Enter a valid Pakistani mobile number (e.g. +92 300 1234567 or 03001234567).';
+  }
+  return null;
+}
+
+function validateCleanLabelClient(value, fieldLabel, maxLen = 60) {
+  const s = String(value || '').trim();
+  if (!s) return `${fieldLabel} is required.`;
+  if (s.length > maxLen) return `${fieldLabel} must be at most ${maxLen} characters.`;
+  if (hasEmojiClient(s)) return `${fieldLabel} cannot contain emojis.`;
+  return null;
+}
+
 function ASField({
   label,
   value,
@@ -356,6 +425,9 @@ function ASField({
   readOnly = false,
   focus = false,
   error = false,
+  required = false,
+  optional = false,
+  maxLength = undefined,
   rightText = '',
   onRightPress = null,
   height = 46,
@@ -370,6 +442,8 @@ function ASField({
       {label ? (
         <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 5, marginLeft: 2 }}>
           {label}
+          {required ? <Text style={{ color: C.red, fontWeight: '900' }}> *</Text> : null}
+          {optional ? <Text style={{ color: C.muted, fontWeight: '600' }}> (Optional)</Text> : null}
         </Text>
       ) : null}
       <View
@@ -398,6 +472,7 @@ function ASField({
           placeholderTextColor={C.muted}
           secureTextEntry={secureTextEntry}
           editable={!readOnly}
+          maxLength={maxLength}
           keyboardType={keyboardType}
           autoCapitalize={autoCapitalize}
         />
@@ -599,6 +674,10 @@ export default function MobileUserApp() {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const [showSignupPass, setShowSignupPass] = useState(false);
+  const [showSignupConfirm, setShowSignupConfirm] = useState(false);
+  const [showResetPass, setShowResetPass] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
   const [resetOtpDigits, setResetOtpDigits] = useState(['', '', '', '', '', '']);
   const [resetNewPass, setResetNewPass] = useState('');
@@ -613,6 +692,24 @@ export default function MobileUserApp() {
   const [signupPhone2, setSignupPhone2] = useState('');
   const [verifyOtpDigits, setVerifyOtpDigits] = useState(['', '', '', '', '', '']);
   const [otpSeconds, setOtpSeconds] = useState(59);
+
+  const resetSignupForm = () => {
+    setSignupName('');
+    setSignupEmail('');
+    setSignupPass('');
+    setSignupConfirm('');
+    setSignupPhone1('');
+    setSignupPhone2('');
+    setShowSignupPass(false);
+    setShowSignupConfirm(false);
+    setVerifyOtpDigits(['', '', '', '', '', '']);
+  };
+
+  // Track currentUserId in a ref for OS notification tap security guard (UA-101)
+  const currentUserIdRef = useRef(currentUserId);
+  useEffect(() => {
+    currentUserIdRef.current = currentUserId;
+  }, [currentUserId]);
 
   // Permissions state (Permanent once granted until user explicitly turns OFF in app or OS settings)
   const [perms, setPerms] = useState({
@@ -855,6 +952,14 @@ export default function MobileUserApp() {
   useEffect(() => {
     const sub = addNotificationTapListener((data) => {
       if (!data) return;
+      // Strict security guard: NEVER navigate into app if user is logged out (UA-101)
+      if (!currentUserIdRef.current) {
+        setScreenId('FD-03');
+        return;
+      }
+      if (data.panelId) {
+        setSelectedPanelId(Number(data.panelId));
+      }
       if (data.detectedPanelUid) {
         setManualPanelId(String(data.detectedPanelUid).toUpperCase());
         setPanelNameInput((prev) => prev || 'My Home');
@@ -897,6 +1002,7 @@ export default function MobileUserApp() {
   const [manualPanelId, setManualPanelId] = useState('');
   const [panelPairTimer, setPanelPairTimer] = useState(59);
   const [panelNameInput, setPanelNameInput] = useState('');
+  const [panelManualAddrInput, setPanelManualAddrInput] = useState('');
   const [panelStreetInput, setPanelStreetInput] = useState('');
   const [panelCityInput, setPanelCityInput] = useState('Lahore');
   const [panelLat, setPanelLat] = useState(31.4697);
@@ -953,9 +1059,15 @@ export default function MobileUserApp() {
   const [editDeviceName, setEditDeviceName] = useState('');
   const [editFloorName, setEditFloorName] = useState('1st Floor');
 
-  // Self-Test states (FD-27..FD-28 — ONLY 'Waiting' and 'Passed')
+  // Self-Test states (FD-27..FD-28 — ONLY 'Waiting' and 'Passed' for current session)
   const [selfTestPassedCount, setSelfTestPassedCount] = useState(0);
+  const [selfTestSessionIds, setSelfTestSessionIds] = useState([]);
   const [lastTestTotal, setLastTestTotal] = useState(0);
+  const selfTestStartedAtRef = useRef(0);
+  const silencedIncidentIdsRef = useRef(new Set());
+
+  // Custom floor input for FD-23 & FD-25 (UA-124)
+  const [customFloorInput, setCustomFloorInput] = useState('');
 
   // History filter (FD-33)
   const [historyFilter, setHistoryFilter] = useState('All');
@@ -973,10 +1085,10 @@ export default function MobileUserApp() {
   const [deletePassInput, setDeletePassInput] = useState('');
   const [showHelpModal, setShowHelpModal] = useState(false);
 
-  // Per-Panel Member Invite states (FD-37 — Per-Panel Primary / Secondary / Guest)
+  // Per-Panel Member Invite states (FD-37 — Per-Panel Primary & Guest ONLY)
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
-  const [inviteRole, setInviteRole] = useState('secondary');
+  const [inviteRole, setInviteRole] = useState('guest');
 
   // Local / Hardware RF Slot input for FD-20 (e.g. 0x01 -> ASPNL000000-S01)
   const [rfSlotInput, setRfSlotInput] = useState('0x01');
@@ -998,6 +1110,11 @@ export default function MobileUserApp() {
   const activeIncident = mobileData?.activeIncident || null;
   const history = mobileData?.history || [];
   const devices = mobileData?.devices || [];
+  const notifications = mobileData?.notifications || [];
+  const unreadNotificationCount =
+    mobileData?.unreadNotificationCount !== undefined
+      ? Number(mobileData.unreadNotificationCount)
+      : notifications.filter((n) => !n.is_read).length;
   const unlinkedPanels = useMemo(() => {
     const ownedUids = new Set(panels.map((p) => String(p.panel_uid || '').toUpperCase()));
     return (mobileData?.unlinkedPanels || []).filter(
@@ -1006,10 +1123,10 @@ export default function MobileUserApp() {
   }, [mobileData?.unlinkedPanels, panels]);
   const [detectedReadyPanel, setDetectedReadyPanel] = useState(null);
 
-  // Per-Panel Access Role ('primary' | 'secondary' | 'guest') specific to the currently selected panel!
+  // Per-Panel Access Role ('primary' | 'guest') specific to the currently selected panel!
   const currentDeviceRole = useMemo(() => {
-    if (activePanel?.my_role) return activePanel.my_role;
-    if (mobileData?.activePanelRole) return mobileData.activePanelRole;
+    const raw = activePanel?.my_role || mobileData?.activePanelRole;
+    if (raw) return raw === 'primary' ? 'primary' : 'guest';
     const cur = devices.find((d) => d.is_current) || devices[0];
     return cur?.access_role === 'guest' ? 'guest' : 'primary';
   }, [activePanel?.my_role, mobileData?.activePanelRole, devices]);
@@ -1030,10 +1147,26 @@ export default function MobileUserApp() {
   useEffect(() => {
     if (activePanel?.id) {
       setPanelNameInput(activePanel.panel_name || '');
+      setPanelManualAddrInput(activePanel.manual_address || '');
       setPanelStreetInput(activePanel.street_address || user?.street_address || '');
       setPanelCityInput(activePanel.city || user?.city || 'Lahore');
     }
   }, [activePanel?.id]);
+
+  // Auto-redirect FD-08 (Empty Home) -> FD-15 (My Panels) whenever panels finish loading (UA-003 / UA-005)
+  useEffect(() => {
+    if (screenId === 'FD-08' && currentUserId && panels.length > 0) {
+      setScreenId('FD-15');
+    }
+  }, [screenId, currentUserId, panels.length]);
+
+  // Auto-recover FD-13 (Panel Offline) -> FD-19 / FD-38 as soon as activePanel comes back Online (UA-126 / Manual #11)
+  useEffect(() => {
+    if (screenId === 'FD-13' && currentUserId && activePanel && activePanel.status === 'Working' && activePanel.is_online !== false) {
+      showToast(`${activePanel.panel_name} is back Online!`);
+      setScreenId(currentDeviceRole === 'guest' ? 'FD-38' : 'FD-19');
+    }
+  }, [screenId, currentUserId, activePanel?.id, activePanel?.status, activePanel?.is_online, currentDeviceRole]);
 
   // Splash Screen (FD-01) auto-route logic (US-01):
   // • Offline -> FD-02
@@ -1064,7 +1197,11 @@ export default function MobileUserApp() {
     if (!currentUserId || !activePanel) return;
 
     // 1. Live Fire Alarm / Call Point Triggered (N-01 / N-02 -> Auto-open FD-29 & Activate Mobile Siren)
-    if (activeIncident && !activeIncident.siren_silenced) {
+    if (
+      activeIncident &&
+      !activeIncident.siren_silenced &&
+      !silencedIncidentIdsRef.current.has(activeIncident.id)
+    ) {
       if (lastIncidentIdRef.current !== activeIncident.id) {
         lastIncidentIdRef.current = activeIncident.id;
         triggerMobileSiren(true);
@@ -1077,7 +1214,7 @@ export default function MobileUserApp() {
         });
         setScreenId('FD-29');
       }
-    } else if (!activeIncident || activeIncident.siren_silenced) {
+    } else if (!activeIncident || activeIncident.siren_silenced || silencedIncidentIdsRef.current.has(activeIncident?.id)) {
       if (!activeIncident) lastIncidentIdRef.current = null;
       if (sirenPlaying && screenId !== 'FD-39') setSirenPlaying(false);
     }
@@ -1208,10 +1345,14 @@ export default function MobileUserApp() {
         }
       }
     } else if (ev === 'SELF_TEST_RESULT') {
+      const testedSensorId = lastWsEvent.sensor_id ? Number(lastWsEvent.sensor_id) : null;
+      if (testedSensorId) {
+        setSelfTestSessionIds((prev) => (prev.includes(testedSensorId) ? prev : [...prev, testedSensorId]));
+      }
       showToast(
         `✓ Self-Test Passed: ${lastWsEvent.sensor_name || lastWsEvent.sensor_address} (Battery ${lastWsEvent.battery_percent ?? 100}%)`
       );
-      if (perms.notifications) {
+      if (perms.notifications && !registeredPushTokenRef.current) {
         showLocalSystemNotification({
           title: `🧪 Self-Test Passed — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'}`,
           body: `${lastWsEvent.sensor_name || lastWsEvent.sensor_address} verified • Battery ${lastWsEvent.battery_percent ?? 100}%`,
@@ -1228,6 +1369,10 @@ export default function MobileUserApp() {
         setScreenId('FD-14');
       }
     } else if (ev === 'ALARM_TRIGGERED') {
+      const incId = lastWsEvent.incident_id ? Number(lastWsEvent.incident_id) : null;
+      if (incId && silencedIncidentIdsRef.current.has(incId)) {
+        return;
+      }
       if (lastWsEvent.siren_active !== false) {
         triggerMobileSiren(true);
       } else {
@@ -1250,17 +1395,22 @@ export default function MobileUserApp() {
         showLocalSystemNotification({
           title: alarmTitle,
           body: alarmBody,
-          channelId: 'fire-alerts',
+          channelId: 'fire-alerts-v2',
           data: { targetScreen: 'FD-29', panelUid: lastWsEvent.panel_id },
         });
       }
       setScreenId('FD-29');
     } else if (ev === 'SIREN_SILENCED') {
+      if (lastWsEvent.incident_id) {
+        silencedIncidentIdsRef.current.add(Number(lastWsEvent.incident_id));
+      }
       setSirenPlaying(false);
+      refreshData();
       if (screenId === 'FD-29') {
         setScreenId('FD-30');
       }
     } else if (ev === 'PANEL_OFFLINE') {
+      refreshData();
       const offTitle = `🔴 Panel Offline — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'}`;
       const offBody = 'Panel disconnected from power or Wi-Fi (red LED blinks every 10s)';
       setActivePushBanner({
@@ -1274,11 +1424,12 @@ export default function MobileUserApp() {
         showLocalSystemNotification({
           title: offTitle,
           body: offBody,
-          channelId: 'fire-alerts',
+          channelId: 'fire-alerts-v2',
           data: { targetScreen: 'FD-13', panelUid: lastWsEvent.panel_id },
         });
       }
     } else if (ev === 'PANEL_ONLINE') {
+      refreshData();
       const onTitle = '🟢 Panel Back Online';
       const onBody = `${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} panel reconnected to Wi-Fi`;
       setActivePushBanner({
@@ -1300,20 +1451,21 @@ export default function MobileUserApp() {
       setActivePushBanner({
         code: 'N-03',
         title: lastWsEvent.title || 'Panel Activity Alert',
-        body: lastWsEvent.body || 'A Secondary user performed an operation on your panel',
+        body: lastWsEvent.body || 'Panel status updated',
         tone: 'warning',
         targetScreen: 'FD-19',
       });
-      if (perms.notifications) {
+      if (perms.notifications && !registeredPushTokenRef.current) {
         showLocalSystemNotification({
           title: lastWsEvent.title || 'Panel Activity Alert',
-          body: lastWsEvent.body || 'A Secondary user performed an operation on your panel',
+          body: lastWsEvent.body || 'Panel status updated',
           channelId: 'panel-status',
           data: { targetScreen: 'FD-19' },
         });
       }
     } else if (ev === 'PANEL_ACCESS_UPDATED') {
-      showToast(`Access granted to ${lastWsEvent.panel_name || 'Panel'} as ${(lastWsEvent.access_role || 'secondary').toUpperCase()}`);
+      showToast(`Access granted to ${lastWsEvent.panel_name || 'Panel'} as GUEST (View-Only)`);
+      refreshData();
     }
   }, [lastWsEvent?._receivedAt]);
 
@@ -1403,18 +1555,25 @@ export default function MobileUserApp() {
     }
   }, [screenId, floors]);
 
-  // FD-27 Real Hardware Self-Test Watcher (NO fake auto-pass — strictly waits for real SELF_TEST_RESULT from physical hardware)
+  // FD-27 Real Hardware Self-Test Watcher (Strictly tracks sensors passed during THIS test session — UA-073)
   useEffect(() => {
     if (screenId !== 'FD-27') return;
     const total = sensors.length;
     setLastTestTotal(total);
-    const realPassed = sensors.filter((s) => s.last_test_result === 'Passed').length;
-    setSelfTestPassedCount(realPassed);
-    if (total > 0 && realPassed >= total) {
+    const passedInSession = sensors.filter((s) => {
+      if (selfTestSessionIds.includes(s.id)) return true;
+      if (s.last_test_result === 'Passed' && s.last_test_at && selfTestStartedAtRef.current > 0) {
+        const ts = Date.parse(String(s.last_test_at).replace(' ', 'T') + (String(s.last_test_at).includes('Z') ? '' : 'Z'));
+        return Number.isFinite(ts) && ts >= selfTestStartedAtRef.current - 2000;
+      }
+      return false;
+    }).length;
+    setSelfTestPassedCount(passedInSession);
+    if (total > 0 && passedInSession >= total) {
       const tDone = setTimeout(() => setScreenId('FD-28'), 700);
       return () => clearTimeout(tDone);
     }
-  }, [screenId, sensors]);
+  }, [screenId, sensors, selfTestSessionIds]);
 
   // Group real paired devices floor-wise from SQLite database (Zero mock sensors)
   const floorGroups = useMemo(() => {
@@ -1563,21 +1722,44 @@ export default function MobileUserApp() {
         <Text style={{ fontSize: 20, fontWeight: '900', color: C.ink }}>Alert Shepherd</Text>
       </View>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-        {/* History Bell Button -> FD-33 */}
+        {/* Notifications Bell Button -> FD-32 with Live Unread Badge (UA-092 / Manual #4) */}
         <TouchableOpacity
-          onPress={() => setScreenId('FD-33')}
+          onPress={() => setScreenId('FD-32')}
           style={{
             width: 42,
             height: 42,
             borderRadius: 21,
             backgroundColor: C.cardAlt,
             borderWidth: 1.5,
-            borderColor: C.borderStrong,
+            borderColor: unreadNotificationCount > 0 ? C.blueBorder : C.borderStrong,
             alignItems: 'center',
             justifyContent: 'center',
+            position: 'relative',
           }}
         >
           <Text style={{ fontSize: 17 }}>🔔</Text>
+          {unreadNotificationCount > 0 && (
+            <View
+              style={{
+                position: 'absolute',
+                top: -4,
+                right: -4,
+                minWidth: 20,
+                height: 20,
+                borderRadius: 10,
+                paddingHorizontal: 5,
+                backgroundColor: C.red,
+                borderWidth: 1.8,
+                borderColor: C.white,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ fontSize: 10, fontWeight: '900', color: C.white }}>
+                {unreadNotificationCount > 99 ? '99+' : String(unreadNotificationCount)}
+              </Text>
+            </View>
+          )}
         </TouchableOpacity>
         {/* Blue 8-Tooth Settings Gear Button -> FD-34 */}
         <TouchableOpacity
@@ -1712,6 +1894,9 @@ export default function MobileUserApp() {
                     }
                     if (!activePanel?.id) return;
                     try {
+                      setSelfTestSessionIds([]);
+                      setSelfTestPassedCount(0);
+                      selfTestStartedAtRef.current = Date.now();
                       setScreenId('FD-27');
                       await apiRequest(`/panels/${activePanel.id}/self-test`, 'POST', {
                         userId: currentUserId,
@@ -2314,11 +2499,21 @@ export default function MobileUserApp() {
                 </Text>
               </View>
               <ASButton
-                label="Retry"
+                label={loading ? 'Retrying…' : 'Retry'}
                 tone="blue"
-                onPress={() => {
-                  refreshData();
-                  setScreenId(currentUserId ? (panels.length > 0 ? 'FD-15' : 'FD-08') : 'FD-03');
+                loading={loading}
+                onPress={async () => {
+                  const res = await refreshData();
+                  if (!res?.ok) {
+                    showToast('Still unable to reach Alert Shepherd server. Check internet.', 'danger');
+                    return;
+                  }
+                  if (currentUserId) {
+                    const livePanels = res?.mobileData?.panels || panels;
+                    setScreenId(livePanels.length > 0 ? 'FD-15' : 'FD-08');
+                  } else {
+                    setScreenId('FD-03');
+                  }
                 }}
               />
             </View>
@@ -2339,14 +2534,16 @@ export default function MobileUserApp() {
 
                 <ASField
                   label="Email or Phone"
+                  required
                   value={loginEmail}
                   onChangeText={setLoginEmail}
-                  placeholder="Enter your email"
+                  placeholder="Enter your email or +92 300 1234567"
                   keyboardType="email-address"
                   autoCapitalize="none"
                 />
                 <ASField
                   label="Password"
+                  required
                   value={loginPassword}
                   onChangeText={setLoginPassword}
                   placeholder="Enter your password"
@@ -2358,7 +2555,11 @@ export default function MobileUserApp() {
 
                 <TouchableOpacity
                   onPress={() => {
-                    setForgotEmail(loginEmail);
+                    setForgotEmail(loginEmail.includes('@') ? loginEmail : '');
+                    setResetNewPass('');
+                    setResetConfirmPass('');
+                    setShowResetPass(false);
+                    setShowResetConfirm(false);
                     setScreenId('FD-04');
                   }}
                   style={{ alignSelf: 'flex-end', marginBottom: 18 }}
@@ -2377,8 +2578,12 @@ export default function MobileUserApp() {
                       showToast('Please enter your Email or Phone', 'danger');
                       return;
                     }
-                    if (!loginPassword.trim()) {
+                    if (!loginPassword) {
                       showToast('Please enter your Password', 'danger');
+                      return;
+                    }
+                    if (/\s/.test(loginPassword)) {
+                      showToast('Password cannot contain spaces', 'danger');
                       return;
                     }
                     try {
@@ -2396,13 +2601,21 @@ export default function MobileUserApp() {
                         deviceName: devUid,
                       });
                       if (res?.requiresOtp) {
+                        // Do NOT setCurrentUserId yet! User MUST verify OTP first (Manual #10)
                         setSignupEmail(res.email || loginEmail.trim());
-                        if (res.userId) setCurrentUserId(res.userId);
+                        setVerifyOtpDigits(['', '', '', '', '', '']);
                         setOtpSeconds(59);
+                        if (res.emailError) {
+                          showToast(`OTP email issue: ${res.emailError}`, 'danger');
+                        } else {
+                          showToast(`Verification code sent to ${res.email || loginEmail.trim()}`);
+                        }
                         setScreenId('FD-07');
                         return;
                       }
                       if (res?.user?.id) {
+                        setLoginPassword('');
+                        setShowPass(false);
                         try {
                           const bJson = await apiRequest(
                             `/mobile/bootstrap?userId=${res.user.id}`,
@@ -2431,7 +2644,10 @@ export default function MobileUserApp() {
                   label="Create Account"
                   tone="outline"
                   style={{ width: '100%' }}
-                  onPress={() => setScreenId('FD-06')}
+                  onPress={() => {
+                    resetSignupForm();
+                    setScreenId('FD-06');
+                  }}
                 />
               </View>
             </View>
@@ -2460,24 +2676,41 @@ export default function MobileUserApp() {
 
                 <ASField
                   label="Email"
+                  required
                   value={forgotEmail}
                   onChangeText={setForgotEmail}
                   placeholder="Enter your registered Gmail"
                   keyboardType="email-address"
                   autoCapitalize="none"
+                  error={Boolean(forgotEmail.trim() && validateEmailClient(forgotEmail))}
                   focus
                 />
               </View>
 
               <ASButton
-                label="Send Code"
+                label={loading ? 'Sending Code…' : 'Send Code'}
                 tone="blue"
-                disabled={!forgotEmail.includes('@')}
+                loading={loading}
+                disabled={Boolean(validateEmailClient(forgotEmail))}
                 onPress={async () => {
+                  const err = validateEmailClient(forgotEmail);
+                  if (err) {
+                    showToast(err, 'danger');
+                    return;
+                  }
                   try {
-                    await apiRequest('/auth/forgot-password', 'POST', { email: forgotEmail.trim() });
+                    const res = await apiRequest('/auth/forgot-password', 'POST', { email: forgotEmail.trim() });
                     setResetOtpDigits(['', '', '', '', '', '']);
-                    showToast(`6-digit reset code sent to ${forgotEmail.trim()}`);
+                    setResetNewPass('');
+                    setResetConfirmPass('');
+                    setShowResetPass(false);
+                    setShowResetConfirm(false);
+                    setOtpSeconds(59);
+                    if (res?.emailError) {
+                      showToast(`Reset code email issue: ${res.emailError}`, 'danger');
+                    } else {
+                      showToast(`6-digit reset code sent to ${forgotEmail.trim()}`);
+                    }
                     setScreenId('FD-05');
                   } catch {}
                 }}
@@ -2491,9 +2724,13 @@ export default function MobileUserApp() {
           {screenId === 'FD-05' && (
             <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
               <View>
-                {renderTopBar('Reset Password', () => setScreenId('FD-04'))}
+                {renderTopBar('Reset Password', () => {
+                  setResetNewPass('');
+                  setResetConfirmPass('');
+                  setScreenId('FD-04');
+                })}
                 <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 8 }}>
-                  6-Digit Reset Code
+                  6-Digit Reset Code <Text style={{ color: C.red, fontWeight: '900' }}>*</Text>
                 </Text>
                 <View style={styles.otpRow}>
                   {resetOtpDigits.map((digit, i) => (
@@ -2501,10 +2738,28 @@ export default function MobileUserApp() {
                       key={i}
                       ref={(el) => (resetOtpRefs.current[i] = el)}
                       value={digit}
-                      maxLength={1}
+                      maxLength={i === 0 ? 6 : 2}
                       keyboardType="number-pad"
+                      onKeyPress={({ nativeEvent }) => {
+                        if (nativeEvent.key === 'Backspace' && !resetOtpDigits[i] && i > 0) {
+                          const next = [...resetOtpDigits];
+                          next[i - 1] = '';
+                          setResetOtpDigits(next);
+                          if (resetOtpRefs.current[i - 1]) resetOtpRefs.current[i - 1].focus();
+                        }
+                      }}
                       onChangeText={(val) => {
                         const clean = val.replace(/[^0-9]/g, '');
+                        if (clean.length > 1) {
+                          const next = [...resetOtpDigits];
+                          for (let k = 0; k < clean.length && i + k < 6; k++) {
+                            next[i + k] = clean[k];
+                          }
+                          setResetOtpDigits(next);
+                          const focusIdx = Math.min(5, i + clean.length);
+                          if (resetOtpRefs.current[focusIdx]) resetOtpRefs.current[focusIdx].focus();
+                          return;
+                        }
                         const next = [...resetOtpDigits];
                         next[i] = clean;
                         setResetOtpDigits(next);
@@ -2512,49 +2767,104 @@ export default function MobileUserApp() {
                           resetOtpRefs.current[i + 1].focus();
                         }
                       }}
-                      style={styles.otpBox}
+                      style={[
+                        styles.otpBox,
+                        digit !== '' && { borderColor: C.blue, borderWidth: 2 },
+                      ]}
                     />
                   ))}
                 </View>
 
+                <TouchableOpacity
+                  disabled={otpSeconds > 0}
+                  onPress={async () => {
+                    try {
+                      const res = await apiRequest('/auth/resend-otp', 'POST', {
+                        email: forgotEmail.trim(),
+                        purpose: 'reset',
+                      });
+                      setResetOtpDigits(['', '', '', '', '', '']);
+                      setOtpSeconds(59);
+                      if (res?.emailError) {
+                        showToast(`Resend issue: ${res.emailError}`, 'danger');
+                      } else {
+                        showToast(`New 6-digit reset code sent to ${forgotEmail.trim()}`);
+                      }
+                    } catch {}
+                  }}
+                  style={{ alignItems: 'center', marginBottom: 12 }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: otpSeconds > 0 ? C.muted : C.blue }}>
+                    {otpSeconds > 0 ? `Resend code in 0:${String(otpSeconds).padStart(2, '0')}` : 'Resend Reset Code'}
+                  </Text>
+                </TouchableOpacity>
+
                 <ASField
                   label="New Password"
+                  required
                   value={resetNewPass}
                   onChangeText={setResetNewPass}
-                  placeholder="Minimum 8 characters"
-                  secureTextEntry={!showPass}
-                  rightText={showPass ? 'Hide' : 'Show'}
-                  onRightPress={() => setShowPass(!showPass)}
+                  placeholder="Minimum 8 characters (no spaces)"
+                  secureTextEntry={!showResetPass}
+                  rightText={showResetPass ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowResetPass((v) => !v)}
                   autoCapitalize="none"
+                  error={Boolean(resetNewPass && validatePasswordClient(resetNewPass))}
                   focus
                 />
+                {Boolean(resetNewPass && validatePasswordClient(resetNewPass)) && (
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                    {validatePasswordClient(resetNewPass)}
+                  </Text>
+                )}
                 <ASField
                   label="Confirm Password"
+                  required
                   value={resetConfirmPass}
                   onChangeText={setResetConfirmPass}
                   placeholder="Re-enter new password"
-                  secureTextEntry={!showPass}
+                  secureTextEntry={!showResetConfirm}
+                  rightText={showResetConfirm ? 'Hide' : 'Show'}
+                  onRightPress={() => setShowResetConfirm((v) => !v)}
                   autoCapitalize="none"
                   error={Boolean(resetConfirmPass && resetNewPass !== resetConfirmPass)}
                 />
+                {Boolean(resetConfirmPass && resetNewPass !== resetConfirmPass) && (
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                    Passwords do not match
+                  </Text>
+                )}
               </View>
 
               <ASButton
-                label="Save New Password"
+                label={loading ? 'Saving Password…' : 'Save New Password'}
                 tone="blue"
+                loading={loading}
                 disabled={
                   resetOtpDigits.join('').length !== 6 ||
-                  resetNewPass.length < 8 ||
+                  Boolean(validatePasswordClient(resetNewPass)) ||
                   resetNewPass !== resetConfirmPass
                 }
                 onPress={async () => {
+                  const pErr = validatePasswordClient(resetNewPass);
+                  if (pErr) {
+                    showToast(pErr, 'danger');
+                    return;
+                  }
                   try {
                     await apiRequest('/auth/reset-password', 'POST', {
                       email: forgotEmail.trim(),
                       code: resetOtpDigits.join(''),
                       newPassword: resetNewPass,
                     });
-                    showToast('Password updated! Please log in.');
+                    setResetNewPass('');
+                    setResetConfirmPass('');
+                    setResetOtpDigits(['', '', '', '', '', '']);
+                    setLoginPassword('');
+                    setShowPass(false);
+                    setShowResetPass(false);
+                    setShowResetConfirm(false);
+                    showToast('Password updated! Please log in with your new password.');
                     setScreenId('FD-03');
                   } catch {}
                 }}
@@ -2563,53 +2873,73 @@ export default function MobileUserApp() {
           )}
 
           {/* ================================================================
-              FD-06: CREATE ACCOUNT (INITIAL LAUNCH SCREEN — US-06)
+              FD-06: CREATE ACCOUNT (US-06)
              ================================================================ */}
           {screenId === 'FD-06' && (
             <View>
-              {renderTopBar('Create Account', () => setScreenId('FD-03'))}
+              {renderTopBar('Create Account', () => {
+                resetSignupForm();
+                setScreenId('FD-03');
+              })}
 
               <ASField
                 label="Full Name"
+                required
+                maxLength={20}
                 value={signupName}
                 onChangeText={setSignupName}
-                placeholder="Enter your full name"
+                placeholder="Enter your full name (2–20 chars)"
+                error={Boolean(signupName.trim() && validateFullNameClient(signupName))}
                 height={isCompact ? 42 : 46}
               />
+              {Boolean(signupName.trim() && validateFullNameClient(signupName)) && (
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                  {validateFullNameClient(signupName)}
+                </Text>
+              )}
               <ASField
                 label="Email"
+                required
                 value={signupEmail}
                 onChangeText={setSignupEmail}
                 placeholder="yourname@gmail.com"
                 keyboardType="email-address"
                 autoCapitalize="none"
+                error={Boolean(signupEmail.trim() && validateEmailClient(signupEmail))}
                 height={isCompact ? 42 : 46}
               />
+              {Boolean(signupEmail.trim() && validateEmailClient(signupEmail)) && (
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                  {validateEmailClient(signupEmail)}
+                </Text>
+              )}
               <ASField
                 label="Password"
+                required
                 value={signupPass}
                 onChangeText={setSignupPass}
-                placeholder="Minimum 8 characters"
-                secureTextEntry={!showPass}
-                rightText={showPass ? 'Hide' : 'Show'}
-                onRightPress={() => setShowPass(!showPass)}
+                placeholder="Minimum 8 characters (no spaces)"
+                secureTextEntry={!showSignupPass}
+                rightText={showSignupPass ? 'Hide' : 'Show'}
+                onRightPress={() => setShowSignupPass((v) => !v)}
                 autoCapitalize="none"
-                error={Boolean(signupPass.length > 0 && signupPass.length < 8)}
+                error={Boolean(signupPass.length > 0 && validatePasswordClient(signupPass))}
                 height={isCompact ? 42 : 46}
               />
-              {signupPass.length > 0 && signupPass.length < 8 && (
+              {Boolean(signupPass.length > 0 && validatePasswordClient(signupPass)) && (
                 <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
-                  Password must be at least 8 characters
+                  {validatePasswordClient(signupPass)}
                 </Text>
               )}
               <ASField
                 label="Confirm Password"
+                required
                 value={signupConfirm}
                 onChangeText={setSignupConfirm}
                 placeholder="Re-enter your password"
-                secureTextEntry={!showPass}
-                rightText={showPass ? 'Hide' : 'Show'}
-                onRightPress={() => setShowPass(!showPass)}
+                secureTextEntry={!showSignupConfirm}
+                rightText={showSignupConfirm ? 'Hide' : 'Show'}
+                onRightPress={() => setShowSignupConfirm((v) => !v)}
                 autoCapitalize="none"
                 focus
                 error={Boolean(signupConfirm && signupPass !== signupConfirm)}
@@ -2622,20 +2952,34 @@ export default function MobileUserApp() {
               )}
               <ASField
                 label="Primary Phone Number"
+                required
                 value={signupPhone1}
                 onChangeText={setSignupPhone1}
                 placeholder="+92 300 1234567"
                 keyboardType="phone-pad"
+                error={Boolean(signupPhone1.trim() && validatePkPhoneClient(signupPhone1, true))}
                 height={isCompact ? 42 : 46}
               />
+              {Boolean(signupPhone1.trim() && validatePkPhoneClient(signupPhone1, true)) && (
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                  {validatePkPhoneClient(signupPhone1, true)}
+                </Text>
+              )}
               <ASField
                 label="Secondary Phone Number"
+                optional
                 value={signupPhone2}
                 onChangeText={setSignupPhone2}
                 placeholder="+92 321 7654321"
                 keyboardType="phone-pad"
+                error={Boolean(signupPhone2.trim() && validatePkPhoneClient(signupPhone2, false))}
                 height={isCompact ? 42 : 46}
               />
+              {Boolean(signupPhone2.trim() && validatePkPhoneClient(signupPhone2, false)) && (
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.red, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                  {validatePkPhoneClient(signupPhone2, false)}
+                </Text>
+              )}
 
               <ASButton
                 label={loading ? 'Creating Account…' : 'Create Account'}
@@ -2643,24 +2987,25 @@ export default function MobileUserApp() {
                 loading={loading}
                 style={{ marginTop: 6 }}
                 onPress={async () => {
-                  if (!signupName.trim()) {
-                    showToast('Please enter your Full Name', 'danger');
-                    return;
-                  }
-                  if (!signupEmail.trim() || !signupEmail.includes('@')) {
-                    showToast('Please enter a valid Email address', 'danger');
-                    return;
-                  }
-                  if (signupPass.length < 8) {
-                    showToast('Password must be at least 8 characters', 'danger');
-                    return;
-                  }
+                  const nameErr = validateFullNameClient(signupName);
+                  if (nameErr) { showToast(nameErr, 'danger'); return; }
+                  const emailErr = validateEmailClient(signupEmail);
+                  if (emailErr) { showToast(emailErr, 'danger'); return; }
+                  const passErr = validatePasswordClient(signupPass);
+                  if (passErr) { showToast(passErr, 'danger'); return; }
                   if (signupPass !== signupConfirm) {
                     showToast('Passwords do not match', 'danger');
                     return;
                   }
-                  if (!signupPhone1.trim()) {
-                    showToast('Please enter your Primary Phone Number', 'danger');
+                  const p1Err = validatePkPhoneClient(signupPhone1, true);
+                  if (p1Err) { showToast(p1Err, 'danger'); return; }
+                  const p2Err = validatePkPhoneClient(signupPhone2, false);
+                  if (p2Err) { showToast(p2Err, 'danger'); return; }
+                  if (
+                    signupPhone2.trim() &&
+                    normalizePkPhoneClient(signupPhone1) === normalizePkPhoneClient(signupPhone2)
+                  ) {
+                    showToast('Secondary phone number cannot be the same as Primary phone number', 'danger');
                     return;
                   }
                   try {
@@ -2671,13 +3016,14 @@ export default function MobileUserApp() {
                       secondaryPhone: signupPhone2.trim(),
                       password: signupPass,
                     });
-                    if (res?.userId) {
-                      setCurrentUserId(res.userId);
-                      setSelectedPanelId(null);
-                    }
+                    // STRICT SECURITY FIX (Manual #10): NEVER log user in before OTP is verified!
                     setVerifyOtpDigits(['', '', '', '', '', '']);
                     setOtpSeconds(59);
-                    showToast(`6-digit verification code sent to ${signupEmail.trim()}`);
+                    if (res?.emailError) {
+                      showToast(`OTP email could not be sent: ${res.emailError}. Tap Resend.`, 'danger');
+                    } else {
+                      showToast(`6-digit verification code sent to ${signupEmail.trim()}`);
+                    }
                     setScreenId('FD-07');
                   } catch {}
                 }}
@@ -2687,7 +3033,12 @@ export default function MobileUserApp() {
                 <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub }}>
                   Already have an account?
                 </Text>
-                <TouchableOpacity onPress={() => setScreenId('FD-03')}>
+                <TouchableOpacity
+                  onPress={() => {
+                    resetSignupForm();
+                    setScreenId('FD-03');
+                  }}
+                >
                   <Text style={{ fontSize: 14, fontWeight: '900', color: C.blue }}>Log In</Text>
                 </TouchableOpacity>
               </View>
@@ -2721,10 +3072,28 @@ export default function MobileUserApp() {
                       key={i}
                       ref={(el) => (verifyOtpRefs.current[i] = el)}
                       value={digit}
-                      maxLength={1}
+                      maxLength={i === 0 ? 6 : 2}
                       keyboardType="number-pad"
+                      onKeyPress={({ nativeEvent }) => {
+                        if (nativeEvent.key === 'Backspace' && !verifyOtpDigits[i] && i > 0) {
+                          const next = [...verifyOtpDigits];
+                          next[i - 1] = '';
+                          setVerifyOtpDigits(next);
+                          if (verifyOtpRefs.current[i - 1]) verifyOtpRefs.current[i - 1].focus();
+                        }
+                      }}
                       onChangeText={(val) => {
                         const clean = val.replace(/[^0-9]/g, '');
+                        if (clean.length > 1) {
+                          const next = [...verifyOtpDigits];
+                          for (let k = 0; k < clean.length && i + k < 6; k++) {
+                            next[i + k] = clean[k];
+                          }
+                          setVerifyOtpDigits(next);
+                          const focusIdx = Math.min(5, i + clean.length);
+                          if (verifyOtpRefs.current[focusIdx]) verifyOtpRefs.current[focusIdx].focus();
+                          return;
+                        }
                         const next = [...verifyOtpDigits];
                         next[i] = clean;
                         setVerifyOtpDigits(next);
@@ -2744,12 +3113,17 @@ export default function MobileUserApp() {
                   disabled={otpSeconds > 0}
                   onPress={async () => {
                     try {
-                      await apiRequest('/auth/resend-otp', 'POST', {
+                      const res = await apiRequest('/auth/resend-otp', 'POST', {
                         email: (signupEmail || loginEmail).trim(),
                         purpose: 'signup',
                       });
+                      setVerifyOtpDigits(['', '', '', '', '', '']);
                       setOtpSeconds(59);
-                      showToast(`New 6-digit code sent to ${signupEmail || loginEmail}`);
+                      if (res?.emailError) {
+                        showToast(`Resend failed: ${res.emailError}`, 'danger');
+                      } else {
+                        showToast(`New 6-digit code sent to ${signupEmail || loginEmail}`);
+                      }
                     } catch {}
                   }}
                   style={{ alignItems: 'center', marginTop: 10 }}
@@ -2769,8 +3143,9 @@ export default function MobileUserApp() {
               </View>
 
               <ASButton
-                label="Verify"
+                label={loading ? 'Verifying…' : 'Verify'}
                 tone="blue"
+                loading={loading}
                 disabled={verifyOtpDigits.join('').length !== 6}
                 onPress={async () => {
                   try {
@@ -2781,6 +3156,7 @@ export default function MobileUserApp() {
                     if (res?.user?.id) {
                       await loginSession(res.user.id, null);
                     }
+                    resetSignupForm();
                     showToast('Account verified!');
                     setScreenId('FD-08');
                   } catch {}
@@ -3051,9 +3427,10 @@ export default function MobileUserApp() {
 
                 <ASField
                   label="Panel ID"
+                  required
                   value={manualPanelId}
                   onChangeText={setManualPanelId}
-                  placeholder="e.g. ASPNL000000"
+                  placeholder="e.g. ASPNL000001"
                   autoCapitalize="characters"
                   focus
                 />
@@ -3216,23 +3593,38 @@ export default function MobileUserApp() {
 
               <ASField
                 label="Panel Name"
+                required
                 value={panelNameInput}
                 onChangeText={setPanelNameInput}
                 placeholder="e.g. My Home"
+                error={Boolean(panelNameInput.trim() && hasEmojiClient(panelNameInput))}
                 height={44}
               />
               <ASField
-                label="Street Address"
+                label="Manual Address / House / Landmark"
+                optional
+                value={panelManualAddrInput}
+                onChangeText={setPanelManualAddrInput}
+                placeholder="e.g. House 12-B, Near Park (kept when map pin moves)"
+                error={Boolean(panelManualAddrInput.trim() && hasEmojiClient(panelManualAddrInput))}
+                height={44}
+              />
+              <ASField
+                label="Street Address (Map Pin)"
+                required
                 value={panelStreetInput}
                 onChangeText={setPanelStreetInput}
-                placeholder="e.g. House 12, Street 5, DHA"
+                placeholder="e.g. Street 5, DHA Phase 6"
+                error={Boolean(panelStreetInput.trim() && hasEmojiClient(panelStreetInput))}
                 height={44}
               />
               <ASField
                 label="City"
+                required
                 value={panelCityInput}
                 onChangeText={setPanelCityInput}
                 placeholder="e.g. Lahore"
+                error={Boolean(panelCityInput.trim() && hasEmojiClient(panelCityInput))}
                 focus
                 height={44}
               />
@@ -3266,11 +3658,22 @@ export default function MobileUserApp() {
                 tone="blue"
                 disabled={!panelNameInput.trim() || !panelStreetInput.trim() || !panelCityInput.trim()}
                 onPress={async () => {
+                  const nErr = validateCleanLabelClient(panelNameInput, 'Panel Name', 60);
+                  if (nErr) { showToast(nErr, 'danger'); return; }
+                  const sErr = validateCleanLabelClient(panelStreetInput, 'Street Address', 120);
+                  if (sErr) { showToast(sErr, 'danger'); return; }
+                  const cErr = validateCleanLabelClient(panelCityInput, 'City', 40);
+                  if (cErr) { showToast(cErr, 'danger'); return; }
+                  if (panelManualAddrInput.trim() && hasEmojiClient(panelManualAddrInput)) {
+                    showToast('Manual Address cannot contain emojis', 'danger');
+                    return;
+                  }
                   try {
                     const res = await apiRequest('/panels/link', 'POST', {
                       userId: currentUserId || 2,
                       panelUid: (manualPanelId || 'AS-48210').trim().toUpperCase(),
                       panelName: panelNameInput.trim(),
+                      manualAddress: panelManualAddrInput.trim(),
                       streetAddress: panelStreetInput.trim(),
                       city: panelCityInput.trim(),
                       latitude: panelLat,
@@ -3325,15 +3728,9 @@ export default function MobileUserApp() {
                   const isAlarm = p.status === 'In Alarm';
                   const statusLabel = isAlarm ? '🔥 In Alarm' : isOffline ? '● Offline' : '● Online';
                   const statusTone = isAlarm || isOffline ? 'red' : 'green';
-                  const pRole = p.my_role || 'primary';
-                  const roleLabel =
-                    pRole === 'primary'
-                      ? 'Primary'
-                      : pRole === 'secondary'
-                      ? 'Secondary'
-                      : 'Guest';
-                  const roleTone =
-                    pRole === 'primary' ? 'blue' : pRole === 'secondary' ? 'green' : 'amber';
+                  const pRole = p.my_role === 'primary' ? 'primary' : 'guest';
+                  const roleLabel = pRole === 'primary' ? 'Primary' : 'Guest';
+                  const roleTone = pRole === 'primary' ? 'blue' : 'amber';
 
                   return (
                     <TouchableOpacity
@@ -3526,7 +3923,7 @@ export default function MobileUserApp() {
                     }}
                   />
                   <ASButton
-                    label="Remove / Delete Panel"
+                    label="Remove Panel"
                     tone="softRed"
                     height={50}
                     onPress={() => {
@@ -3555,20 +3952,35 @@ export default function MobileUserApp() {
 
                 <ASField
                   label="Panel Name"
+                  required
                   value={panelNameInput}
                   onChangeText={setPanelNameInput}
+                  error={Boolean(panelNameInput.trim() && hasEmojiClient(panelNameInput))}
                   height={44}
                 />
                 <ASField
-                  label="Street Address"
+                  label="Manual Address / House / Landmark"
+                  optional
+                  value={panelManualAddrInput}
+                  onChangeText={setPanelManualAddrInput}
+                  placeholder="Optional custom address (preserved when map pin moves)"
+                  error={Boolean(panelManualAddrInput.trim() && hasEmojiClient(panelManualAddrInput))}
+                  height={44}
+                />
+                <ASField
+                  label="Street Address (Map Pin)"
+                  required
                   value={panelStreetInput}
                   onChangeText={setPanelStreetInput}
+                  error={Boolean(panelStreetInput.trim() && hasEmojiClient(panelStreetInput))}
                   height={44}
                 />
                 <ASField
                   label="City"
+                  required
                   value={panelCityInput}
                   onChangeText={setPanelCityInput}
+                  error={Boolean(panelCityInput.trim() && hasEmojiClient(panelCityInput))}
                   focus
                   height={44}
                 />
@@ -3628,6 +4040,9 @@ export default function MobileUserApp() {
                     }
                     if (!activePanel?.id) return;
                     try {
+                      setSelfTestSessionIds([]);
+                      setSelfTestPassedCount(0);
+                      selfTestStartedAtRef.current = Date.now();
                       setScreenId('FD-27');
                       await apiRequest(`/panels/${activePanel.id}/self-test`, 'POST', {
                         userId: currentUserId,
@@ -3660,20 +4075,31 @@ export default function MobileUserApp() {
                   height={54}
                   disabled={!panelNameInput.trim()}
                   onPress={async () => {
+                    const nErr = validateCleanLabelClient(panelNameInput, 'Panel Name', 60);
+                    if (nErr) { showToast(nErr, 'danger'); return; }
+                    const sErr = validateCleanLabelClient(panelStreetInput, 'Street Address', 120);
+                    if (sErr) { showToast(sErr, 'danger'); return; }
+                    const cErr = validateCleanLabelClient(panelCityInput, 'City', 40);
+                    if (cErr) { showToast(cErr, 'danger'); return; }
+                    if (panelManualAddrInput.trim() && hasEmojiClient(panelManualAddrInput)) {
+                      showToast('Manual Address cannot contain emojis', 'danger');
+                      return;
+                    }
                     if (activePanel?.id) {
                       try {
                         await apiRequest(`/panels/${activePanel.id}`, 'PUT', {
                           userId: currentUserId,
                           panelName: panelNameInput.trim(),
+                          manualAddress: panelManualAddrInput.trim(),
                           streetAddress: panelStreetInput.trim(),
                           city: panelCityInput.trim(),
                           latitude: panelLat,
                           longitude: panelLng,
                         });
+                        showToast('Panel settings saved');
+                        setScreenId('FD-15');
                       } catch {}
                     }
-                    showToast('Panel settings saved');
-                    setScreenId('FD-15');
                   }}
                 />
                 {currentDeviceRole === 'primary' && (
@@ -3731,8 +4157,8 @@ export default function MobileUserApp() {
                   }}
                 >
                   {confirmPanelMode === 'remove'
-                    ? `This will unlink and remove ${activePanel?.panel_name || 'this'} panel from your account`
-                    : `This will reset ${activePanel?.panel_name || 'this'} panel and clear all paired devices`}
+                    ? `This will unlink and remove ${activePanel?.panel_name || 'this'} panel from your account and clear its paired hardware sensors`
+                    : `This will reset ${activePanel?.panel_name || 'this'} panel name, address, floors, and unpair all sensors from both the app and physical hardware`}
                 </Text>
                 <View style={{ gap: 10, marginTop: 8 }}>
                   <ASButton
@@ -3994,13 +4420,15 @@ export default function MobileUserApp() {
 
               <ASField
                 label="Assign Floor / Apartment"
+                required
                 value={setupFloorName}
                 onChangeText={setSetupFloorName}
-                placeholder="e.g. 1st Floor"
+                placeholder="e.g. 1st Floor or Basement"
+                error={Boolean(setupFloorName.trim() && hasEmojiClient(setupFloorName))}
                 height={44}
               />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
-                {['Ground Floor', '1st Floor', '2nd Floor'].map((fl) => (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                {['Ground Floor', '1st Floor', '2nd Floor', 'Basement', 'Rooftop'].map((fl) => (
                   <ASChip
                     key={fl}
                     label={fl}
@@ -4009,14 +4437,62 @@ export default function MobileUserApp() {
                   />
                 ))}
               </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+                <TextInput
+                  value={customFloorInput}
+                  onChangeText={setCustomFloorInput}
+                  placeholder="+ Custom Floor (e.g. Mezzanine)"
+                  placeholderTextColor={C.muted}
+                  style={{
+                    flex: 1,
+                    height: 40,
+                    borderRadius: 12,
+                    borderWidth: 1.3,
+                    borderColor: C.borderStrong,
+                    backgroundColor: C.white,
+                    paddingHorizontal: 12,
+                    fontSize: 13,
+                    fontWeight: '700',
+                    color: C.ink,
+                  }}
+                />
+                <ASButton
+                  label="+ Use"
+                  tone="softBlue"
+                  height={40}
+                  fontSize={12.5}
+                  disabled={!customFloorInput.trim()}
+                  onPress={() => {
+                    const fErr = validateCleanLabelClient(customFloorInput, 'Floor Name', 40);
+                    if (fErr) { showToast(fErr, 'danger'); return; }
+                    setSetupFloorName(customFloorInput.trim());
+                    setCustomFloorInput('');
+                  }}
+                />
+              </View>
 
               <ASField
                 label="Device Name (Room / Area)"
+                required
                 value={setupDeviceName}
                 onChangeText={setSetupDeviceName}
                 placeholder="e.g. Kitchen Sensor"
+                error={Boolean(setupDeviceName.trim() && hasEmojiClient(setupDeviceName))}
                 focus
               />
+              {(() => {
+                const dup = sensors.find(
+                  (s) =>
+                    s.id !== newlyPairedSensorId &&
+                    String(s.floor_name || '').toLowerCase() === setupFloorName.trim().toLowerCase() &&
+                    String(s.display_name || s.room_name || '').toLowerCase() === setupDeviceName.trim().toLowerCase()
+                );
+                return dup ? (
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.amber, marginTop: -8, marginBottom: 8, marginLeft: 4 }}>
+                    ⚠ Another sensor named "{setupDeviceName.trim()}" already exists on {setupFloorName.trim()}.
+                  </Text>
+                ) : null;
+              })()}
               <Text style={{ fontSize: 12, fontWeight: '700', color: C.sub, marginBottom: 8 }}>
                 Quick Room Names
               </Text>
@@ -4036,6 +4512,10 @@ export default function MobileUserApp() {
                 tone="blue"
                 disabled={!setupDeviceName.trim() || !setupFloorName.trim()}
                 onPress={async () => {
+                  const fErr = validateCleanLabelClient(setupFloorName, 'Floor Name', 40);
+                  if (fErr) { showToast(fErr, 'danger'); return; }
+                  const dErr = validateCleanLabelClient(setupDeviceName, 'Device Name', 60);
+                  if (dErr) { showToast(dErr, 'danger'); return; }
                   try {
                     const targetSensorId =
                       newlyPairedSensorId ||
@@ -4153,17 +4633,25 @@ export default function MobileUserApp() {
 
               <ASField
                 label="Device Name (Room / Area)"
+                required
                 value={editDeviceName}
                 onChangeText={setEditDeviceName}
+                error={Boolean(editDeviceName.trim() && hasEmojiClient(editDeviceName))}
                 focus
                 height={44}
               />
 
-              <Text style={{ fontSize: 12, fontWeight: '800', color: C.sub, marginBottom: 8 }}>
-                Assigned Floor
-              </Text>
+              <ASField
+                label="Assigned Floor"
+                required
+                value={editFloorName}
+                onChangeText={setEditFloorName}
+                placeholder="e.g. 1st Floor or Custom Floor"
+                error={Boolean(editFloorName.trim() && hasEmojiClient(editFloorName))}
+                height={44}
+              />
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
-                {['Ground Floor', '1st Floor', '2nd Floor'].map((fl) => (
+                {['Ground Floor', '1st Floor', '2nd Floor', 'Basement', 'Rooftop'].map((fl) => (
                   <ASChip
                     key={fl}
                     label={fl}
@@ -4177,8 +4665,12 @@ export default function MobileUserApp() {
                 <ASButton
                   label="Save Changes"
                   tone="blue"
-                  disabled={!editDeviceName.trim()}
+                  disabled={!editDeviceName.trim() || !editFloorName.trim()}
                   onPress={async () => {
+                    const dErr = validateCleanLabelClient(editDeviceName, 'Device Name', 60);
+                    if (dErr) { showToast(dErr, 'danger'); return; }
+                    const fErr = validateCleanLabelClient(editFloorName, 'Floor Name', 40);
+                    if (fErr) { showToast(fErr, 'danger'); return; }
                     if (selectedDeviceId) {
                       try {
                         await apiRequest(`/sensors/${selectedDeviceId}`, 'PUT', {
@@ -4187,10 +4679,10 @@ export default function MobileUserApp() {
                           floorName: editFloorName.trim(),
                           deviceType: editDeviceType,
                         });
+                        showToast('Device updated');
+                        setScreenId('FD-19');
                       } catch {}
                     }
-                    showToast('Device updated');
-                    setScreenId('FD-19');
                   }}
                 />
                 <ASButton
@@ -4332,7 +4824,13 @@ export default function MobileUserApp() {
                 </View>
 
                 {sensors.map((s) => {
-                  const isPassed = s.last_test_result === 'Passed';
+                  const isPassed =
+                    selfTestSessionIds.includes(s.id) ||
+                    (s.last_test_result === 'Passed' &&
+                      s.last_test_at &&
+                      selfTestStartedAtRef.current > 0 &&
+                      Date.parse(String(s.last_test_at).replace(' ', 'T') + (String(s.last_test_at).includes('Z') ? '' : 'Z')) >=
+                        selfTestStartedAtRef.current - 2000);
                   return (
                     <View
                       key={s.id}
@@ -4513,6 +5011,8 @@ export default function MobileUserApp() {
                 onPress={async () => {
                   setSirenPlaying(false);
                   if (activeIncident?.id) {
+                    // Prevent 2s poll or duplicate RF packet from re-opening FD-29 (Manual #5)
+                    silencedIncidentIdsRef.current.add(Number(activeIncident.id));
                     try {
                       await apiRequest(`/incidents/${activeIncident.id}/silence-siren`, 'POST', {
                         userId: currentUserId,
@@ -4521,6 +5021,7 @@ export default function MobileUserApp() {
                   }
                   showToast('Siren silenced from app');
                   setScreenId('FD-30');
+                  refreshData();
                 }}
                 style={{
                   width: '100%',
@@ -4598,102 +5099,185 @@ export default function MobileUserApp() {
           {screenId === 'FD-31' && renderFloorWisePanelView({ lowBatt: true })}
 
           {/* ================================================================
-              FD-32: PUSH NOTIFICATIONS (N-01 TO N-05) (US-31)
+              FD-32: LIVE NOTIFICATION CENTER (Read / Unread / Mark All Read / Delete)
              ================================================================ */}
           {screenId === 'FD-32' && (
             <View>
-              {renderTopBar('Notifications', () => setScreenId('FD-34'), null, true)}
-              <Text
-                style={{
-                  fontSize: 13,
-                  fontWeight: '700',
-                  color: '#93C5FD',
-                  textAlign: 'center',
-                  marginBottom: 16,
-                }}
-              >
-                Sent to all logged-in family phones
-              </Text>
-
-              {[
-                {
-                  code: 'N-01',
-                  title: `FIRE ALARM — ${activePanel?.panel_name || 'My Home'} (${activePanel?.city || 'Lahore'})`,
-                  body: '1st Floor • Kitchen Sensor triggered!',
-                  color: C.red,
-                  time: 'now',
-                  target: 'FD-29',
-                },
-                {
-                  code: 'N-02',
-                  title: `Call Point Pressed — ${activePanel?.panel_name || 'My Home'}`,
-                  body: 'Ground Floor • Main Door Call Point triggered!',
-                  color: C.red,
-                  time: '5m ago',
-                  target: 'FD-29',
-                },
-                {
-                  code: 'N-03',
-                  title: 'Low Battery (15%)',
-                  body: 'Ground Floor • Main Door Call Point battery is 15%',
-                  color: C.amber,
-                  time: '10m ago',
-                  target: 'FD-31',
-                },
-                {
-                  code: 'N-04',
-                  title: `Panel Offline — ${activePanel?.panel_name || 'My Home'}`,
-                  body: 'Panel disconnected from Wi-Fi (red LED blinks every 10s)',
-                  color: C.red,
-                  time: '15m ago',
-                  target: 'FD-13',
-                },
-                {
-                  code: 'N-05',
-                  title: 'Panel Back Online',
-                  body: `${activePanel?.panel_name || 'My Home'} panel reconnected to Wi-Fi`,
-                  color: C.green,
-                  time: '20m ago',
-                  target: 'FD-15',
-                },
-              ].map((n) => (
+              {renderTopBar(
+                `Notifications${unreadNotificationCount > 0 ? ` (${unreadNotificationCount})` : ''}`,
+                () => setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08'),
                 <TouchableOpacity
-                  key={n.code}
-                  activeOpacity={0.88}
-                  onPress={() => setScreenId(n.target)}
+                  onPress={() => setScreenId('FD-33')}
                   style={{
-                    borderRadius: 18,
-                    backgroundColor: 'rgba(255,255,255,0.96)',
-                    padding: 14,
-                    marginBottom: 10,
+                    height: 34,
+                    paddingHorizontal: 12,
+                    borderRadius: 10,
+                    backgroundColor: '#334155',
+                    borderWidth: 1.2,
+                    borderColor: '#475569',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                   }}
                 >
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginBottom: 6,
-                    }}
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <AlertShepherdLogo size={20} />
-                      <Text style={{ fontSize: 10.5, fontWeight: '800', color: C.muted }}>
-                        ALERT SHEPHERD
-                      </Text>
-                    </View>
-                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: C.muted }}>
-                      {n.time}
-                    </Text>
-                  </View>
-                  <Text style={{ fontSize: 14.5, fontWeight: '900', color: n.color }}>
-                    {n.title}
-                  </Text>
-                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
-                    {n.body}
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: C.white }}>History</Text>
+                </TouchableOpacity>,
+                true
+              )}
+
+              {/* Action Bar: Unread Counter + Mark All as Read */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 14,
+                  gap: 10,
+                }}
+              >
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#93C5FD' }}>
+                  {unreadNotificationCount > 0
+                    ? `${unreadNotificationCount} unread notification${unreadNotificationCount === 1 ? '' : 's'}`
+                    : 'All caught up'}
+                </Text>
+                <TouchableOpacity
+                  disabled={unreadNotificationCount === 0}
+                  onPress={async () => {
+                    try {
+                      await apiRequest('/notifications/mark-all-read', 'POST', {
+                        userId: currentUserId,
+                      });
+                      showToast('All notifications marked as read');
+                      refreshData();
+                    } catch {}
+                  }}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 10,
+                    backgroundColor: unreadNotificationCount > 0 ? C.blue : '#334155',
+                    opacity: unreadNotificationCount > 0 ? 1 : 0.45,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: C.white }}>
+                    ✓ Mark All Read
                   </Text>
                 </TouchableOpacity>
-              ))}
+              </View>
+
+              {notifications.length === 0 ? (
+                <View
+                  style={{
+                    borderRadius: 18,
+                    backgroundColor: 'rgba(255,255,255,0.08)',
+                    borderWidth: 1.2,
+                    borderColor: 'rgba(255,255,255,0.16)',
+                    padding: 28,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 30, marginBottom: 8 }}>🔔</Text>
+                  <Text style={{ fontSize: 15.5, fontWeight: '800', color: C.white }}>
+                    No Notifications Yet
+                  </Text>
+                  <Text style={{ fontSize: 12.5, fontWeight: '600', color: '#CBD5E1', marginTop: 4, textAlign: 'center' }}>
+                    Fire alarms, panel online/offline alerts, low battery warnings, and sensor updates appear here.
+                  </Text>
+                </View>
+              ) : (
+                notifications.map((n) => {
+                  const isRead = Boolean(n.is_read);
+                  const toneCol =
+                    n.severity === 'critical' || n.severity === 'danger'
+                      ? C.red
+                      : n.severity === 'warning'
+                      ? C.amber
+                      : n.severity === 'safe'
+                      ? C.green
+                      : C.blue;
+                  return (
+                    <TouchableOpacity
+                      key={n.id}
+                      activeOpacity={0.88}
+                      onPress={async () => {
+                        if (!isRead) {
+                          try {
+                            await apiRequest(`/notifications/${n.id}/read`, 'PUT', {
+                              userId: currentUserId,
+                            });
+                            refreshData();
+                          } catch {}
+                        }
+                        if (n.panel_id) {
+                          setSelectedPanelId(Number(n.panel_id));
+                        }
+                        if (n.target_screen) {
+                          setScreenId(n.target_screen);
+                        }
+                      }}
+                      style={{
+                        borderRadius: 18,
+                        backgroundColor: isRead ? 'rgba(255,255,255,0.82)' : C.white,
+                        borderWidth: isRead ? 1 : 2.2,
+                        borderColor: isRead ? 'rgba(255,255,255,0.2)' : toneCol,
+                        padding: 14,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          marginBottom: 6,
+                          gap: 8,
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                          {!isRead && (
+                            <View
+                              style={{
+                                width: 9,
+                                height: 9,
+                                borderRadius: 4.5,
+                                backgroundColor: C.blue,
+                              }}
+                            />
+                          )}
+                          <AlertShepherdLogo size={18} />
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: isRead ? C.muted : C.blue }}>
+                            {isRead ? 'READ' : 'UNREAD'}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                          <Text style={{ fontSize: 10.5, fontWeight: '700', color: C.muted }}>
+                            {n.created_pkt || ''}
+                          </Text>
+                          <TouchableOpacity
+                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                            onPress={async () => {
+                              try {
+                                await apiRequest(`/notifications/${n.id}`, 'DELETE', {
+                                  userId: currentUserId,
+                                });
+                                showToast('Notification deleted');
+                                refreshData();
+                              } catch {}
+                            }}
+                          >
+                            <Text style={{ fontSize: 13, fontWeight: '900', color: C.muted }}>✕</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                      <Text style={{ fontSize: 14.5, fontWeight: isRead ? '700' : '900', color: isRead ? C.sub : toneCol }}>
+                        {n.title}
+                      </Text>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 3 }}>
+                        {n.body}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
             </View>
           )}
 
@@ -4913,20 +5497,8 @@ export default function MobileUserApp() {
                     </Text>
                     <View style={{ flexShrink: 0 }}>
                       <ASBadge
-                        label={
-                          currentDeviceRole === 'guest'
-                            ? 'Guest'
-                            : currentDeviceRole === 'secondary'
-                            ? 'Secondary'
-                            : 'Primary (Owner)'
-                        }
-                        tone={
-                          currentDeviceRole === 'guest'
-                            ? 'amber'
-                            : currentDeviceRole === 'secondary'
-                            ? 'green'
-                            : 'blue'
-                        }
+                        label={currentDeviceRole === 'guest' ? 'Guest' : 'Primary (Owner)'}
+                        tone={currentDeviceRole === 'guest' ? 'amber' : 'blue'}
                       />
                     </View>
                   </View>
@@ -4959,6 +5531,12 @@ export default function MobileUserApp() {
                   label: 'Users & Access (Per-Panel)',
                   right: `${panelMembers.length || 1} ${(panelMembers.length || 1) === 1 ? 'User' : 'Users'}`,
                   target: 'FD-37',
+                },
+                {
+                  icon: '🕒',
+                  label: 'Event History & Logs',
+                  right: '',
+                  target: 'FD-33',
                 },
                 {
                   icon: '🔔',
@@ -5036,30 +5614,51 @@ export default function MobileUserApp() {
             <View>
               {renderTopBar('Edit Profile', () => setScreenId('FD-34'))}
 
-              <ASField label="Full Name" value={profName} onChangeText={setProfName} height={44} />
+              <ASField
+                label="Full Name"
+                required
+                maxLength={20}
+                value={profName}
+                onChangeText={setProfName}
+                error={Boolean(profName.trim() && validateFullNameClient(profName))}
+                height={44}
+              />
               <ASField label="Email" value={profEmail} readOnly height={44} />
               <ASField
                 label="Primary Phone Number"
+                required
                 value={profPhone1}
                 onChangeText={setProfPhone1}
                 keyboardType="phone-pad"
+                error={Boolean(profPhone1.trim() && validatePkPhoneClient(profPhone1, true))}
                 focus
                 height={44}
               />
               <ASField
                 label="Secondary Phone Number"
+                optional
                 value={profPhone2}
                 onChangeText={setProfPhone2}
                 keyboardType="phone-pad"
+                error={Boolean(profPhone2.trim() && validatePkPhoneClient(profPhone2, false))}
                 height={44}
               />
               <ASField
                 label="Street Address"
+                optional
                 value={profStreet}
                 onChangeText={setProfStreet}
+                error={Boolean(profStreet.trim() && hasEmojiClient(profStreet))}
                 height={44}
               />
-              <ASField label="City" value={profCity} onChangeText={setProfCity} height={44} />
+              <ASField
+                label="City"
+                optional
+                value={profCity}
+                onChangeText={setProfCity}
+                error={Boolean(profCity.trim() && hasEmojiClient(profCity))}
+                height={44}
+              />
 
               <ASButton
                 label="Save Changes"
@@ -5067,6 +5666,20 @@ export default function MobileUserApp() {
                 style={{ marginTop: 18 }}
                 disabled={!profName.trim() || !profPhone1.trim()}
                 onPress={async () => {
+                  const nErr = validateFullNameClient(profName);
+                  if (nErr) { showToast(nErr, 'danger'); return; }
+                  const p1Err = validatePkPhoneClient(profPhone1, true);
+                  if (p1Err) { showToast(p1Err, 'danger'); return; }
+                  const p2Err = validatePkPhoneClient(profPhone2, false);
+                  if (p2Err) { showToast(p2Err, 'danger'); return; }
+                  if (profPhone2.trim() && normalizePkPhoneClient(profPhone1) === normalizePkPhoneClient(profPhone2)) {
+                    showToast('Secondary phone cannot be the same as Primary phone', 'danger');
+                    return;
+                  }
+                  if (hasEmojiClient(profStreet) || hasEmojiClient(profCity)) {
+                    showToast('Address and City cannot contain emojis', 'danger');
+                    return;
+                  }
                   try {
                     await apiRequest('/user/profile', 'PUT', {
                       userId: currentUserId,
@@ -5094,6 +5707,7 @@ export default function MobileUserApp() {
 
                 <ASField
                   label="Current Password"
+                  required
                   value={currPass}
                   onChangeText={setCurrPass}
                   placeholder="Enter your current password"
@@ -5104,17 +5718,20 @@ export default function MobileUserApp() {
                 />
                 <ASField
                   label="New Password"
+                  required
                   value={newPass}
                   onChangeText={setNewPass}
-                  placeholder="Minimum 8 characters"
+                  placeholder="Minimum 8 characters (no spaces)"
                   secureTextEntry={!showNewPass}
                   rightText={showNewPass ? 'Hide' : 'Show'}
                   onRightPress={() => setShowNewPass(!showNewPass)}
                   autoCapitalize="none"
+                  error={Boolean(newPass && /\s/.test(newPass))}
                   focus
                 />
                 <ASField
                   label="Confirm New Password"
+                  required
                   value={confPass}
                   onChangeText={setConfPass}
                   placeholder="Re-enter new password"
@@ -5142,8 +5759,8 @@ export default function MobileUserApp() {
                   </Text>
                   {[
                     {
-                      ok: newPass.length >= 8,
-                      text: 'At least 8 characters long',
+                      ok: newPass.length >= 8 && !/\s/.test(newPass),
+                      text: 'At least 8 characters long (no spaces)',
                     },
                     {
                       ok: /[A-Za-z]/.test(newPass) && /[0-9]/.test(newPass),
@@ -5189,6 +5806,7 @@ export default function MobileUserApp() {
                 disabled={
                   !currPass ||
                   newPass.length < 8 ||
+                  /\s/.test(newPass) ||
                   !(/[A-Za-z]/.test(newPass) && /[0-9]/.test(newPass)) ||
                   newPass === currPass ||
                   newPass !== confPass
@@ -5212,7 +5830,7 @@ export default function MobileUserApp() {
           )}
 
           {/* ================================================================
-              FD-37: USERS & ACCESS (PER-PANEL PRIMARY / SECONDARY / GUEST) (US-34)
+              FD-37: USERS & ACCESS (PER-PANEL PRIMARY & GUEST ONLY) (US-34)
              ================================================================ */}
           {screenId === 'FD-37' && (
             <View>
@@ -5222,7 +5840,7 @@ export default function MobileUserApp() {
               {panels.length > 0 && (
                 <View style={{ marginBottom: 14 }}>
                   <Text style={{ fontSize: 11.5, fontWeight: '800', color: C.sub, marginBottom: 6 }}>
-                    Select Panel (Each panel has its own Primary, Secondary & Guest users)
+                    Select Panel (Each panel has its own Primary Owner & Guest users)
                   </Text>
                   <ScrollView
                     horizontal
@@ -5231,12 +5849,7 @@ export default function MobileUserApp() {
                   >
                     {panels.map((p) => {
                       const isSel = activePanel && activePanel.id === p.id;
-                      const roleShort =
-                        p.my_role === 'primary'
-                          ? 'Primary'
-                          : p.my_role === 'secondary'
-                          ? 'Secondary'
-                          : 'Guest';
+                      const roleShort = p.my_role === 'primary' ? 'Primary' : 'Guest';
                       return (
                         <ASChip
                           key={p.id}
@@ -5261,26 +5874,20 @@ export default function MobileUserApp() {
                 }}
               >
                 <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.blue }}>
-                  Primary (Panel Owner): Full Control + Email Alerts
+                  Primary (Panel Owner): Full Control
                 </Text>
                 <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.ink, marginTop: 2 }}>
-                  Owns this panel, adds Secondary/Guest users, and receives an instant Gmail alert whenever any sensor or setting is added, edited or removed on this panel.
-                </Text>
-                <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.green, marginTop: 8 }}>
-                  Secondary (Co-Manager): Add / Edit / Test on This Panel
-                </Text>
-                <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.ink, marginTop: 2 }}>
-                  Can pair, edit or remove sensors/floors, run tests & silence sirens on this panel. Every operation automatically emails the Panel's Primary Owner.
+                  Owns this panel, adds/removes Guest users, manages sensors & floors, runs self-tests, and silences sirens.
                 </Text>
                 <Text style={{ fontSize: 13.5, fontWeight: '900', color: C.amber, marginTop: 8 }}>
                   Guest (View-Only): View Status & Alerts Only
                 </Text>
                 <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.ink, marginTop: 2 }}>
-                  Can only check panel/sensors & battery on this panel. Cannot add or edit.
+                  Receives fire alarms & panel status alerts and can check sensor status/battery. Cannot add, edit, or delete devices.
                 </Text>
               </View>
 
-              {/* Add Secondary / Guest User to Selected Panel (Only Primary Owner of this Panel) */}
+              {/* Add Guest User to Selected Panel (Only Primary Owner of this Panel) */}
               {activePanel && currentDeviceRole === 'primary' && (
                 <View
                   style={{
@@ -5293,57 +5900,42 @@ export default function MobileUserApp() {
                   }}
                 >
                   <Text style={{ fontSize: 14.5, fontWeight: '900', color: C.ink, marginBottom: 4 }}>
-                    Add User to {activePanel.panel_name} ({activePanel.panel_uid})
+                    Invite Guest to {activePanel.panel_name} ({activePanel.panel_uid})
                   </Text>
                   <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginBottom: 10 }}>
-                    Same user can be Primary on Panel 1 and Secondary or Guest on Panel 2
+                    Guests get view-only access & real-time fire alerts for this panel
                   </Text>
 
                   <ASField
-                    label="User Email (Registered or Invited Gmail)"
+                    label="Guest Email (Registered or Invited Gmail)"
+                    required
                     value={inviteEmail}
                     onChangeText={setInviteEmail}
                     placeholder="e.g. family.member@gmail.com"
                     keyboardType="email-address"
                     autoCapitalize="none"
+                    error={Boolean(inviteEmail.trim() && validateEmailClient(inviteEmail))}
                     height={42}
                   />
                   <ASField
-                    label="User Name (Optional)"
+                    label="Guest Name"
+                    optional
                     value={inviteName}
                     onChangeText={setInviteName}
                     placeholder="e.g. Ali / Sara"
                     height={42}
                   />
 
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 6 }}>
-                    Assign Role for {activePanel.panel_name} ({activePanel.panel_uid})
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
-                    <ASChip
-                      label="Secondary (Can Edit • Emails Primary)"
-                      active={inviteRole === 'secondary'}
-                      tone="green"
-                      style={{ flex: 1 }}
-                      onPress={() => setInviteRole('secondary')}
-                    />
-                    <ASChip
-                      label="Guest (View-Only)"
-                      active={inviteRole === 'guest'}
-                       style={{ flex: 1 }}
-                      onPress={() => setInviteRole('guest')}
-                    />
-                  </View>
-
                   <ASButton
-                    label={`+ Add ${inviteRole === 'secondary' ? 'Secondary' : 'Guest'} User to ${activePanel.panel_name}`}
+                    label={`+ Add Guest User to ${activePanel.panel_name}`}
                     tone="blue"
                     height={46}
                     fontSize={14}
                     loading={loading}
                     onPress={async () => {
-                      if (!inviteEmail.trim() || !inviteEmail.includes('@')) {
-                        showToast('Please enter a valid user Email address', 'danger');
+                      const eErr = validateEmailClient(inviteEmail);
+                      if (eErr) {
+                        showToast(eErr, 'danger');
                         return;
                       }
                       try {
@@ -5351,10 +5943,10 @@ export default function MobileUserApp() {
                           userId: currentUserId,
                           email: inviteEmail.trim(),
                           name: inviteName.trim(),
-                          accessRole: inviteRole,
+                          accessRole: 'guest',
                         });
                         showToast(
-                          `${inviteEmail.trim()} added to ${activePanel.panel_name} as ${inviteRole.toUpperCase()}`
+                          `${inviteEmail.trim()} added to ${activePanel.panel_name} as GUEST`
                         );
                         setInviteEmail('');
                         setInviteName('');
@@ -5372,7 +5964,6 @@ export default function MobileUserApp() {
 
               {panelMembers.map((mem) => {
                 const isPri = mem.access_role === 'primary';
-                const isSec = mem.access_role === 'secondary';
                 const canManage = currentDeviceRole === 'primary' && !isPri;
                 return (
                   <View
@@ -5381,7 +5972,7 @@ export default function MobileUserApp() {
                       borderRadius: 18,
                       backgroundColor: C.white,
                       borderWidth: isPri ? 2 : 1.4,
-                      borderColor: isPri ? C.blue : isSec ? C.greenBorder : C.border,
+                      borderColor: isPri ? C.blue : C.border,
                       padding: 14,
                       marginBottom: 12,
                     }}
@@ -5393,7 +5984,7 @@ export default function MobileUserApp() {
                             width: 36,
                             height: 36,
                             borderRadius: 18,
-                            backgroundColor: isPri ? C.blueSoft : isSec ? C.greenSoft : C.amberSoft,
+                            backgroundColor: isPri ? C.blueSoft : C.amberSoft,
                             alignItems: 'center',
                             justifyContent: 'center',
                           }}
@@ -5412,85 +6003,39 @@ export default function MobileUserApp() {
                         </View>
                       </View>
                       <ASBadge
-                        label={
-                          isPri
-                            ? 'Primary (Owner)'
-                            : isSec
-                            ? 'Secondary'
-                            : 'Guest (View-Only)'
-                        }
-                        tone={isPri ? 'blue' : isSec ? 'green' : 'amber'}
+                        label={isPri ? 'Primary (Owner)' : 'Guest (View-Only)'}
+                        tone={isPri ? 'blue' : 'amber'}
                       />
                     </View>
 
                     {canManage && activePanel && (
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
-                        <ASChip
-                          label="Secondary"
-                          active={isSec}
-                          tone="green"
-                          style={{ flex: 1 }}
-                          onPress={async () => {
-                            try {
-                              await apiRequest(
-                                `/panels/${activePanel.id}/members/${mem.id}`,
-                                'PUT',
-                                {
-                                  userId: currentUserId,
-                                  accessRole: 'secondary',
-                                }
-                              );
-                              showToast(`${mem.member_name} set to Secondary on ${activePanel.panel_name}`);
-                            } catch {}
-                          }}
-                        />
-                        <ASChip
-                          label="Guest"
-                          active={!isSec}
-                          style={{ flex: 1 }}
-                          onPress={async () => {
-                            try {
-                              await apiRequest(
-                                `/panels/${activePanel.id}/members/${mem.id}`,
-                                'PUT',
-                                {
-                                  userId: currentUserId,
-                                  accessRole: 'guest',
-                                }
-                              );
-                              showToast(`${mem.member_name} set to Guest (View-Only) on ${activePanel.panel_name}`);
-                            } catch {}
-                          }}
-                        />
-                        <TouchableOpacity
-                          onPress={async () => {
-                            try {
-                              await apiRequest(
-                                `/panels/${activePanel.id}/members/${mem.id}`,
-                                'DELETE',
-                                {
-                                  userId: currentUserId,
-                                }
-                              );
-                              showToast(`${mem.member_name} removed from ${activePanel.panel_name}`);
-                            } catch {}
-                          }}
-                          style={{
-                            flex: 1,
-                            height: 36,
-                            borderRadius: 14,
-                            backgroundColor: C.redSoft,
-                            borderWidth: 1.4,
-                            borderColor: C.redBorder,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <Text style={{ fontSize: 12.5, fontWeight: '800', color: C.red }}>
-                            Remove
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
+                      <TouchableOpacity
+                        onPress={async () => {
+                          try {
+                            await apiRequest(
+                              `/panels/${activePanel.id}/members/${mem.id}`,
+                              'DELETE',
+                              {
+                                userId: currentUserId,
+                              }
+                            );
+                            showToast(`${mem.member_name} removed from ${activePanel.panel_name}`);
+                          } catch {}
+                        }}
+                        style={{
+                          height: 38,
+                          borderRadius: 12,
+                          backgroundColor: C.redSoft,
+                          borderWidth: 1.4,
+                          borderColor: C.redBorder,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: C.red }}>
+                          Remove Guest Access
+                        </Text>
+                      </TouchableOpacity>
                     )}
                   </View>
                 );
@@ -5626,6 +6171,22 @@ export default function MobileUserApp() {
                     }
                   }}
                 />
+                {Platform.OS === 'android' && (
+                  <ASButton
+                    label="⚙️ Open Phone Notification & DND Settings"
+                    tone="outline"
+                    height={46}
+                    fontSize={13.5}
+                    style={{ marginTop: 10 }}
+                    onPress={async () => {
+                      try {
+                        await Linking.openSettings();
+                      } catch {
+                        showToast('Open Android Settings > Apps > Alert Shepherd > Notifications', 'danger');
+                      }
+                    }}
+                  />
+                )}
               </View>
 
               <ASButton
@@ -5717,8 +6278,8 @@ export default function MobileUserApp() {
                         a: 'If your panel loses home Wi-Fi or internet connection, its red LED blinks every 10 seconds and all linked family phones receive an instant Panel Offline alert. Local RF sensors and the local panel siren continue protecting your home even while Wi-Fi is offline.',
                       },
                       {
-                        q: '4. How do Primary, Secondary, and Guest user roles work?',
-                        a: '• Primary (Owner): Full control over panel, sensors, floors, and users, plus receives email alerts whenever a Secondary user makes changes.\n• Secondary: Can pair/edit sensors, run self-tests, and silence sirens.\n• Guest: View-only access to monitor status and receive fire alerts.',
+                        q: '4. How do Primary and Guest user roles work?',
+                        a: '• Primary (Owner): Full control over panel, sensors, floors, self-tests, siren silencing, and inviting/removing Guest users.\n• Guest: View-only access to monitor panel/sensor status, battery levels, and receive instant emergency fire alerts.',
                       },
                       {
                         q: '5. How do I review or turn off Camera / Location / Notification permissions?',
@@ -5868,7 +6429,9 @@ export default function MobileUserApp() {
                         password: deletePassInput,
                       });
                       setDeletePassInput('');
-                      await logoutSession();
+                      const tok = registeredPushTokenRef.current;
+                      registeredPushTokenRef.current = '';
+                      await logoutSession(tok);
                       showToast('Account deleted');
                       setScreenId('FD-03');
                     } catch {}
@@ -5919,7 +6482,9 @@ export default function MobileUserApp() {
                     label="Log Out"
                     tone="red"
                     onPress={async () => {
-                      await logoutSession();
+                      const tok = registeredPushTokenRef.current;
+                      registeredPushTokenRef.current = '';
+                      await logoutSession(tok);
                       showToast('Logged out on this phone');
                       setScreenId('FD-03');
                     }}

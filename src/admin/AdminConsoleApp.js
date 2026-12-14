@@ -4,7 +4,7 @@
 // Strictly Read-Only for Customer & Sensor Records (US-ADM-01..27)
 // ============================================================================
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,6 +13,7 @@ import {
   TextInput,
   StyleSheet,
   Modal,
+  Switch,
 } from 'react-native';
 import { COLORS, ADMIN_WEB_SCREENS } from '../theme/tokens';
 import { useResponsive } from '../hooks/useResponsive';
@@ -25,6 +26,56 @@ import {
   NoInternetBanner,
   ToastFeedback,
 } from '../components/SharedUI';
+
+const ADMIN_SESSION_KEY = 'alert_shepherd_admin_session_v1';
+
+function loadAdminSession() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(ADMIN_SESSION_KEY);
+      if (raw) return JSON.parse(raw);
+    }
+  } catch {}
+  return null;
+}
+
+function saveAdminSession(userObj) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (userObj) window.localStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(userObj));
+      else window.localStorage.removeItem(ADMIN_SESSION_KEY);
+    }
+  } catch {}
+}
+
+function isValidAdminEmail(email) {
+  const s = String(email || '').trim().toLowerCase();
+  return /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s) && !/\s/.test(s);
+}
+
+// Reusable Search Bar with Instant Clear (✕) Button (AD-053)
+function SearchInputWithClear({ value, onChangeText, placeholder, style }) {
+  return (
+    <View style={[styles.searchBoxWrap, style]}>
+      <TextInput
+        style={styles.searchInputInner}
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={COLORS.textMuted}
+      />
+      {value ? (
+        <TouchableOpacity
+          onPress={() => onChangeText('')}
+          style={styles.searchClearBtn}
+          accessibilityLabel="Clear search"
+        >
+          <Text style={styles.searchClearText}>✕</Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
 
 // Official Alert Shepherd Shield + Flame Logo Emblem
 function AlertShepherdBrandLogo({ size = 40 }) {
@@ -88,19 +139,29 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
     playEmergencyTone,
   } = useApp();
 
-  // Current active screen ID (W-01 to W-21) — Starts at W-01 Admin Sign In per Figma flow
-  const [screenId, setScreenId] = useState('W-01');
-  const [adminLoggedIn, setAdminLoggedIn] = useState(false);
+  // Restore persistent Admin/Operator session across F5 browser refresh (AD-010)
+  const initialSession = useMemo(() => loadAdminSession(), []);
+  const [adminUser, setAdminUser] = useState(initialSession);
+  const [adminLoggedIn, setAdminLoggedIn] = useState(Boolean(initialSession));
+  const [screenId, setScreenId] = useState(initialSession ? 'W-06' : 'W-01');
+  const [navHistory, setNavHistory] = useState(initialSession ? ['W-06'] : ['W-01']);
   const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
   const [showDevSimulator, setShowDevSimulator] = useState(false);
+  const isAdminRole = !adminUser || adminUser.role === 'admin';
+
+  const adminLoggedInRef = useRef(adminLoggedIn);
+  useEffect(() => {
+    adminLoggedInRef.current = adminLoggedIn;
+  }, [adminLoggedIn]);
 
   // Auth states (W-01 to W-05)
-  const [loginEmail, setLoginEmail] = useState('admin@smartfire.pk');
-  const [loginPassword, setLoginPassword] = useState('Admin1234');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showResetConfirmPass, setShowResetConfirmPass] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [otpInput, setOtpInput] = useState('482910');
-  const [otpTimer, setOtpTimer] = useState(54);
+  const [otpInput, setOtpInput] = useState('');
+  const [otpTimer, setOtpTimer] = useState(0);
   const [resetNewPass, setResetNewPass] = useState('');
   const [resetConfirmPass, setResetConfirmPass] = useState('');
 
@@ -129,6 +190,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
 
   // Modals (W-07 Global Alert, W-10 Close Incident, W-11 Notify Authorities, Logout Confirm)
   const [showGlobalAlertModal, setShowGlobalAlertModal] = useState(false);
+  const [overlayMuted, setOverlayMuted] = useState(false);
   const [showCloseModal, setShowCloseModal] = useState(false);
   const [showNotifyAuthoritiesModal, setShowNotifyAuthoritiesModal] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -142,21 +204,37 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
   const [closeReason, setCloseReason] = useState('');
   const [closeNotes, setCloseNotes] = useState('');
 
-  // W-18 Add Operator form
+  // W-18 Add Operator form (Password required, NO 8-hour shift — AD-064)
   const [opName, setOpName] = useState('');
   const [opEmail, setOpEmail] = useState('');
+  const [opPassword, setOpPassword] = useState('');
+  const [showOpPassword, setShowOpPassword] = useState(false);
   const [opRole, setOpRole] = useState('operator');
-  const [opShift, setOpShift] = useState('Shift B • 16:00–00:00 PKT');
 
   // W-19 Settings form
-  const [settingsAdminName, setSettingsAdminName] = useState('Husnain (Admin)');
+  const [settingsAdminName, setSettingsAdminName] = useState(initialSession?.full_name || 'Husnain (Admin)');
   const [sla1Min, setSla1Min] = useState('60');
   const [sla5Min, setSla5Min] = useState('300');
+  const [fireSoundEnabled, setFireSoundEnabled] = useState(true);
   const [nonFireSound, setNonFireSound] = useState(true);
   const [incidentEmailRecip, setIncidentEmailRecip] = useState('dispatch@smartfire.pk, supervisor@smartfire.pk');
   const [currPass, setCurrPass] = useState('');
   const [newPass, setNewPass] = useState('');
   const [confPass, setConfPass] = useState('');
+
+  // Sync settings from backend adminData.settings when loaded
+  const settingsSyncedRef = useRef(false);
+  useEffect(() => {
+    const s = adminData?.settings;
+    if (s && !settingsSyncedRef.current) {
+      settingsSyncedRef.current = true;
+      if (s.sla_confirm_fire_seconds) setSla1Min(String(s.sla_confirm_fire_seconds));
+      if (s.sla_final_decision_seconds) setSla5Min(String(s.sla_final_decision_seconds));
+      if (s.fire_sound_enabled !== undefined) setFireSoundEnabled(Boolean(s.fire_sound_enabled));
+      if (s.non_fire_sound_enabled !== undefined) setNonFireSound(Boolean(s.non_fire_sound_enabled));
+      if (s.incident_email_recipient) setIncidentEmailRecip(String(s.incident_email_recipient));
+    }
+  }, [adminData?.settings]);
 
   // Live SLA Countdown Timer (W-09 US-ADM-09)
   const [slaTick, setSlaTick] = useState(0);
@@ -183,6 +261,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
   const activeIncidents = adminData?.activeIncidents || [];
   const allIncidents = adminData?.allIncidents || [];
   const panels = adminData?.panels || [];
+  const deletedPanels = adminData?.deletedPanels || [];
   const customers = adminData?.customers || [];
   const offlinePanels = adminData?.offlinePanels || [];
   const offlineSensors = adminData?.offlineSensors || [];
@@ -204,6 +283,58 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
     return panels.find((p) => p.id === Number(selectedPanelId)) || panels[0] || null;
   }, [panels, selectedPanelId]);
 
+  // Auto-open Global Red Fire Alert Overlay (W-07) over ANY page whenever a NEW unsilenced active incident arrives (AD-015)
+  const seenAlertIncIdsRef = useRef(new Set());
+  useEffect(() => {
+    if (!adminLoggedIn) return;
+    const unackUnsilenced = activeIncidents.filter(
+      (inc) => !inc.siren_silenced && inc.status !== 'Acknowledged' && inc.status !== 'Closed'
+    );
+    if (unackUnsilenced.length === 0) {
+      return;
+    }
+    const newest = unackUnsilenced[0];
+    if (newest && !seenAlertIncIdsRef.current.has(newest.id)) {
+      seenAlertIncIdsRef.current.add(newest.id);
+      setSelectedIncidentId(newest.id);
+      setOverlayMuted(false);
+      setShowGlobalAlertModal(true);
+      if (fireSoundEnabled) {
+        playEmergencyTone('fire');
+      }
+    }
+  }, [adminLoggedIn, activeIncidents, fireSoundEnabled]);
+
+  // Repeat browser alarm siren every 2.5s while W-07 Global Overlay is open and unmuted (AD-015 / AD-052)
+  useEffect(() => {
+    if (!adminLoggedIn || !showGlobalAlertModal || !fireSoundEnabled || overlayMuted) return;
+    const activeUnsilenced = activeIncidents.some((inc) => !inc.siren_silenced && inc.status !== 'Closed');
+    if (!activeUnsilenced) return;
+    const iv = setInterval(() => {
+      playEmergencyTone('fire');
+    }, 2500);
+    return () => clearInterval(iv);
+  }, [adminLoggedIn, showGlobalAlertModal, fireSoundEnabled, overlayMuted, activeIncidents]);
+
+  // Browser Back/Forward History Sync (AD-010, AD-014, AD-042, AD-066)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const onPopState = (ev) => {
+      if (!adminLoggedInRef.current) {
+        setScreenId('W-01');
+        return;
+      }
+      const target = ev?.state?.screenId;
+      if (target && !['W-01', 'W-02', 'W-03', 'W-04', 'W-05'].includes(target)) {
+        setScreenId(target);
+      } else {
+        setScreenId('W-06');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Calculate live 1-min and 5-min SLA countdowns for W-09
   const sla1Remaining = Math.max(0, 38 - (slaTick % 39));
   const sla5Remaining = Math.max(0, 218 - (slaTick % 219));
@@ -213,14 +344,19 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
     return `${m} : ${s}`;
   };
 
-  // Navigate helper
+  // Navigate helper with History Stack + Browser pushState
   const navigateTo = (id, opts = {}) => {
+    if (id === 'W-18' && !isAdminRole) {
+      showToast('Access denied: Only Admins can manage Operator accounts.', 'danger');
+      return;
+    }
     if (opts.incidentId) setSelectedIncidentId(opts.incidentId);
     if (opts.panelId) setSelectedPanelId(opts.panelId);
     if (opts.panelTab) setPanelDetailTab(opts.panelTab);
     if (id === 'W-07') {
+      setOverlayMuted(false);
       setShowGlobalAlertModal(true);
-      playEmergencyTone('fire');
+      if (fireSoundEnabled) playEmergencyTone('fire');
       return;
     }
     if (id === 'W-10') {
@@ -233,27 +369,76 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
     }
     if (['W-01', 'W-02', 'W-03', 'W-04', 'W-05'].includes(id)) {
       setAdminLoggedIn(false);
+      setNavHistory([id]);
     } else {
       setAdminLoggedIn(true);
+      setNavHistory((prev) => (prev[prev.length - 1] === id ? prev : [...prev.slice(-25), id]));
+      try {
+        if (typeof window !== 'undefined' && window.history && window.history.pushState) {
+          window.history.pushState({ screenId: id }, '', `#${id}`);
+        }
+      } catch {}
     }
     setScreenId(id);
     setSidebarDrawerOpen(false);
   };
 
+  const goBack = () => {
+    setNavHistory((prev) => {
+      if (prev.length <= 1) {
+        setScreenId('W-06');
+        return ['W-06'];
+      }
+      const nextStack = prev.slice(0, -1);
+      const target = nextStack[nextStack.length - 1] || 'W-06';
+      setScreenId(target);
+      return nextStack;
+    });
+  };
+
   // Handlers
   const handleAdminLogin = async () => {
     setAuthError('');
+    if (!loginEmail.trim() || !isValidAdminEmail(loginEmail)) {
+      setAuthError('Please enter a valid official email address.');
+      return;
+    }
+    if (!loginPassword || /\s/.test(loginPassword)) {
+      setAuthError('Please enter your password (spaces are not allowed).');
+      return;
+    }
     try {
-      await apiRequest('/auth/login', 'POST', {
-        email: loginEmail,
+      const res = await apiRequest('/auth/login', 'POST', {
+        email: loginEmail.trim(),
         password: loginPassword,
         platform: 'web',
       });
+      if (res?.user && res.user.role === 'user') {
+        setAuthError('Homeowner accounts cannot access the Central Monitoring Console.');
+        return;
+      }
+      const loggedUser = res?.user || {
+        id: 1,
+        full_name: 'Husnain (Admin)',
+        email: loginEmail.trim(),
+        role: 'admin',
+      };
+      setAdminUser(loggedUser);
+      setSettingsAdminName(loggedUser.full_name || 'Husnain (Admin)');
+      saveAdminSession(loggedUser);
       setAdminLoggedIn(true);
+      setLoginPassword('');
+      setShowPassword(false);
+      setNavHistory(['W-06']);
       setScreenId('W-06');
-      showToast('Signed in to Central Monitoring Console.');
+      try {
+        if (typeof window !== 'undefined' && window.history && window.history.replaceState) {
+          window.history.replaceState({ screenId: 'W-06' }, '', '#W-06');
+        }
+      } catch {}
+      showToast(`Signed in as ${loggedUser.full_name} (${String(loggedUser.role || 'admin').toUpperCase()}).`);
     } catch (e) {
-      setAuthError(e.message);
+      setAuthError(e.message || 'Invalid credentials.');
     }
   };
 
@@ -341,34 +526,39 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
 
               {authError ? (
                 <View style={styles.authErrorBox}>
-                  <Text style={styles.authErrorText}>
-                    Error State: {authError}
-                  </Text>
+                  <Text style={styles.authErrorText}>{authError}</Text>
                 </View>
               ) : null}
 
               <LabeledInput
                 label="OFFICIAL EMAIL ADDRESS"
+                required
                 value={loginEmail}
-                onChangeText={setLoginEmail}
+                onChangeText={(v) => { setLoginEmail(v); setAuthError(''); }}
                 placeholder="admin@smartfire.pk"
+                errorText={loginEmail.trim() && !isValidAdminEmail(loginEmail) ? 'Enter a valid email address' : ''}
               />
 
               <LabeledInput
                 label="PASSWORD"
+                required
                 value={loginPassword}
-                onChangeText={setLoginPassword}
+                onChangeText={(v) => { setLoginPassword(v); setAuthError(''); }}
                 placeholder="••••••••••••••"
                 secureTextEntry={!showPassword}
                 rightTag={showPassword ? 'HIDE' : 'SHOW'}
                 onRightTagPress={() => setShowPassword(!showPassword)}
+                errorText={/\s/.test(loginPassword) ? 'Password cannot contain spaces' : ''}
               />
 
               <TouchableOpacity
                 style={{ alignSelf: 'flex-end', marginBottom: 16 }}
-                onPress={() => setScreenId('W-02')}
+                onPress={() => {
+                  setAuthError('');
+                  setScreenId('W-02');
+                }}
               >
-                <Text style={styles.linkText}>Forgot Password? (W-02)</Text>
+                <Text style={styles.linkText}>Forgot Password?</Text>
               </TouchableOpacity>
 
               <ActionButton
@@ -381,7 +571,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
               <View style={styles.noSignupPolicyBox}>
                 <Text style={{ fontSize: 16 }}>🔒</Text>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.noSignupTitle}>No Self-Registration Permitted (US-AUTH-03)</Text>
+                  <Text style={styles.noSignupTitle}>No Self-Registration Permitted</Text>
                   <Text style={styles.noSignupSub}>
                     Accounts are provisioned only by System Deployment / Admin.
                   </Text>
@@ -394,25 +584,53 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
             <View style={styles.authCard}>
               <Text style={styles.authCardTitle}>Forgot Console Password?</Text>
               <Text style={styles.authCardSubtitle}>
-                Enter your official email to receive a 6-digit verification code
+                Enter your official registered email to receive a 6-digit verification code
               </Text>
+              {authError ? (
+                <View style={styles.authErrorBox}>
+                  <Text style={styles.authErrorText}>{authError}</Text>
+                </View>
+              ) : null}
               <LabeledInput
                 label="OFFICIAL EMAIL ADDRESS"
+                required
                 value={loginEmail}
-                onChangeText={setLoginEmail}
+                onChangeText={(v) => { setLoginEmail(v); setAuthError(''); }}
                 placeholder="admin@smartfire.pk"
+                errorText={loginEmail.trim() && !isValidAdminEmail(loginEmail) ? 'Enter a valid email address' : ''}
               />
               <ActionButton
-                title="Send 6-Digit Code (W-03)"
-                onPress={() => {
-                  setOtpTimer(60);
-                  showToast('If this email is registered, a 6-digit reset code was sent.');
-                  setScreenId('W-03');
+                title="Send 6-Digit Reset Code"
+                loading={loading}
+                onPress={async () => {
+                  setAuthError('');
+                  if (!isValidAdminEmail(loginEmail)) {
+                    setAuthError('Please enter a valid official email address.');
+                    return;
+                  }
+                  try {
+                    const res = await apiRequest('/auth/forgot-password', 'POST', {
+                      email: loginEmail.trim(),
+                    });
+                    setOtpInput('');
+                    setOtpTimer(60);
+                    if (res?.emailError) {
+                      setAuthError(`Email delivery issue: ${res.emailError}`);
+                    } else {
+                      showToast(`6-digit verification code sent to ${loginEmail.trim()}.`);
+                    }
+                    setScreenId('W-03');
+                  } catch (e) {
+                    setAuthError(e.message || 'Could not send reset code.');
+                  }
                 }}
-                disabled={!loginEmail.includes('@')}
+                disabled={!isValidAdminEmail(loginEmail)}
               />
-              <TouchableOpacity style={{ marginTop: 16, alignSelf: 'center' }} onPress={() => setScreenId('W-01')}>
-                <Text style={styles.linkText}>← Back to Sign In (W-01)</Text>
+              <TouchableOpacity
+                style={{ marginTop: 16, alignSelf: 'center' }}
+                onPress={() => { setAuthError(''); setScreenId('W-01'); }}
+              >
+                <Text style={styles.linkText}>← Back to Sign In</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -421,35 +639,74 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
             <View style={styles.authCard}>
               <Text style={styles.authCardTitle}>Enter 6-Digit Verification Code</Text>
               <Text style={styles.authCardSubtitle}>
-                Sent to {loginEmail} • Code expires in 10 minutes
+                Sent to {loginEmail} • Code expires in 60 seconds
               </Text>
+              {authError ? (
+                <View style={styles.authErrorBox}>
+                  <Text style={styles.authErrorText}>{authError}</Text>
+                </View>
+              ) : null}
               <LabeledInput
                 label="6-DIGIT VERIFICATION CODE"
+                required
                 value={otpInput}
-                onChangeText={setOtpInput}
-                placeholder="482910"
+                onChangeText={(v) => { setOtpInput(v.replace(/[^0-9]/g, '').slice(0, 6)); setAuthError(''); }}
+                placeholder="Enter 6-digit code"
               />
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16 }}>
                 <Text style={{ color: COLORS.textSecondary, fontSize: 12 }}>
-                  Resend available in {otpTimer}s
+                  {otpTimer > 0 ? `Resend available in ${otpTimer}s` : 'Code expired? Request a new one.'}
                 </Text>
                 <TouchableOpacity
                   disabled={otpTimer > 0}
-                  onPress={() => {
-                    setOtpTimer(60);
-                    showToast('New 6-digit OTP code dispatched.');
+                  onPress={async () => {
+                    setAuthError('');
+                    try {
+                      const res = await apiRequest('/auth/resend-otp', 'POST', {
+                        email: loginEmail.trim(),
+                        purpose: 'reset',
+                      });
+                      setOtpInput('');
+                      setOtpTimer(60);
+                      if (res?.emailError) {
+                        setAuthError(`Resend failed: ${res.emailError}`);
+                      } else {
+                        showToast('New 6-digit OTP code dispatched.');
+                      }
+                    } catch (e) {
+                      setAuthError(e.message || 'Failed to resend OTP.');
+                    }
                   }}
                 >
                   <Text style={[styles.linkText, otpTimer > 0 && { opacity: 0.4 }]}>Resend Code</Text>
                 </TouchableOpacity>
               </View>
               <ActionButton
-                title="Verify Code & Continue (W-04)"
-                onPress={() => setScreenId('W-04')}
+                title="Verify Code & Continue"
+                loading={loading}
+                onPress={async () => {
+                  setAuthError('');
+                  try {
+                    await apiRequest('/auth/verify-reset-otp', 'POST', {
+                      email: loginEmail.trim(),
+                      code: otpInput.trim(),
+                    });
+                    setResetNewPass('');
+                    setResetConfirmPass('');
+                    setShowPassword(false);
+                    setShowResetConfirmPass(false);
+                    setScreenId('W-04');
+                  } catch (e) {
+                    setAuthError(e.message || 'Invalid or expired code.');
+                  }
+                }}
                 disabled={otpInput.trim().length !== 6}
               />
-              <TouchableOpacity style={{ marginTop: 14, alignSelf: 'center' }} onPress={() => setScreenId('W-02')}>
-                <Text style={styles.linkText}>Change Email Address</Text>
+              <TouchableOpacity
+                style={{ marginTop: 14, alignSelf: 'center' }}
+                onPress={() => { setAuthError(''); setScreenId('W-02'); }}
+              >
+                <Text style={styles.linkText}>← Change Email Address</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -458,23 +715,39 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
             <View style={styles.authCard}>
               <Text style={styles.authCardTitle}>Create New Console Password</Text>
               <Text style={styles.authCardSubtitle}>
-                Minimum 8 characters with letters and numbers. All other active sessions will be signed out.
+                Minimum 8 characters, no spaces, and different from your previous password.
               </Text>
+              {authError ? (
+                <View style={styles.authErrorBox}>
+                  <Text style={styles.authErrorText}>{authError}</Text>
+                </View>
+              ) : null}
               <LabeledInput
                 label="NEW PASSWORD"
+                required
                 value={resetNewPass}
-                onChangeText={setResetNewPass}
-                placeholder="Minimum 8 chars"
+                onChangeText={(v) => { setResetNewPass(v); setAuthError(''); }}
+                placeholder="Minimum 8 characters (no spaces)"
                 secureTextEntry={!showPassword}
                 rightTag={showPassword ? 'HIDE' : 'SHOW'}
                 onRightTagPress={() => setShowPassword(!showPassword)}
+                errorText={
+                  /\s/.test(resetNewPass)
+                    ? 'Password cannot contain spaces'
+                    : resetNewPass.length > 0 && resetNewPass.length < 8
+                    ? 'Minimum 8 characters required'
+                    : ''
+                }
               />
               <LabeledInput
                 label="CONFIRM NEW PASSWORD"
+                required
                 value={resetConfirmPass}
-                onChangeText={setResetConfirmPass}
+                onChangeText={(v) => { setResetConfirmPass(v); setAuthError(''); }}
                 placeholder="Re-enter password"
-                secureTextEntry={!showPassword}
+                secureTextEntry={!showResetConfirmPass}
+                rightTag={showResetConfirmPass ? 'HIDE' : 'SHOW'}
+                onRightTagPress={() => setShowResetConfirmPass(!showResetConfirmPass)}
                 errorText={
                   resetConfirmPass && resetNewPass !== resetConfirmPass
                     ? 'Passwords do not match'
@@ -482,10 +755,35 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 }
               />
               <ActionButton
-                title="Update Password (W-05)"
-                onPress={() => setScreenId('W-05')}
-                disabled={resetNewPass.length < 8 || resetNewPass !== resetConfirmPass}
+                title="Update Password"
+                loading={loading}
+                onPress={async () => {
+                  setAuthError('');
+                  try {
+                    await apiRequest('/auth/reset-password', 'POST', {
+                      email: loginEmail.trim(),
+                      code: otpInput.trim(),
+                      newPassword: resetNewPass,
+                    });
+                    setResetNewPass('');
+                    setResetConfirmPass('');
+                    setOtpInput('');
+                    setLoginPassword('');
+                    setShowPassword(false);
+                    setShowResetConfirmPass(false);
+                    setScreenId('W-05');
+                  } catch (e) {
+                    setAuthError(e.message || 'Could not update password.');
+                  }
+                }}
+                disabled={resetNewPass.length < 8 || /\s/.test(resetNewPass) || resetNewPass !== resetConfirmPass}
               />
+              <TouchableOpacity
+                style={{ marginTop: 14, alignSelf: 'center' }}
+                onPress={() => { setAuthError(''); setScreenId('W-03'); }}
+              >
+                <Text style={styles.linkText}>← Back to Verification Code</Text>
+              </TouchableOpacity>
             </View>
           )}
 
@@ -496,11 +794,11 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
               </View>
               <Text style={[styles.authCardTitle, { textAlign: 'center' }]}>Password Reset Successful</Text>
               <Text style={[styles.authCardSubtitle, { textAlign: 'center' }]}>
-                Your operator password has been updated and all previous sessions have been invalidated.
+                Your password has been updated. Sign in with your new credentials.
               </Text>
               <ActionButton
-                title="Return to Sign In (W-01)"
-                onPress={() => setScreenId('W-01')}
+                title="Return to Sign In"
+                onPress={() => { setAuthError(''); setScreenId('W-01'); }}
               />
             </View>
           )}
@@ -515,13 +813,18 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
   // ==========================================================================
   const navItems = [
     { id: 'W-06', label: 'Dashboard', badge: null },
-    { id: 'W-08', label: 'Incidents', badge: activeIncidents.length, badgeTone: 'danger' },
+    { id: 'W-08', label: 'Incidents', badge: activeIncidents.length > 0 ? activeIncidents.length : null, badgeTone: 'danger' },
     { id: 'W-12', label: 'Panels (Read-Only)', badge: null },
     { id: 'W-14', label: 'Customers', badge: null },
-    { id: 'W-15', label: 'Offline & Faults', badge: kpis.offline_total_faults, badgeTone: 'warning' },
+    { id: 'W-15', label: 'Offline & Faults', badge: kpis.offline_total_faults > 0 ? kpis.offline_total_faults : null, badgeTone: 'warning' },
     { id: 'W-16', label: 'Audit Log', badge: null },
-    { id: 'W-17', label: 'Notifications', badge: kpis.unread_notifications, badgeTone: 'info' },
-    { id: 'W-18', label: 'Operators (P2)', badge: 'P2', badgeTone: 'purple' },
+    {
+      id: 'W-17',
+      label: 'Notifications',
+      badge: kpis.unread_notifications > 0 ? (kpis.unread_notifications > 99 ? '99+' : kpis.unread_notifications) : null,
+      badgeTone: 'danger',
+    },
+    ...(isAdminRole ? [{ id: 'W-18', label: 'Operators', badge: null }] : []),
     { id: 'W-19', label: 'Settings', badge: null },
   ];
 
@@ -677,7 +980,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
 
         {/* Right Main Content Column */}
         <View style={styles.contentColumn}>
-          {/* Top Header matching Figma W-06 / W-09 */}
+          {/* Top Header matching Figma W-06 / W-09 + Universal Back Button (AD-014/042/059/066) */}
           <View style={styles.topHeader}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
               {responsive.adminSidebarCompact && (
@@ -688,18 +991,23 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '700' }}>☰</Text>
                 </TouchableOpacity>
               )}
-              <View>
+              {screenId !== 'W-06' && (
+                <TouchableOpacity style={styles.backNavBtn} onPress={goBack}>
+                  <Text style={styles.backNavBtnText}>← Back</Text>
+                </TouchableOpacity>
+              )}
+              <View style={{ flex: 1 }}>
                 <Text style={styles.topHeaderTitle}>
                   {screenId === 'W-06' && 'System Monitoring Dashboard'}
                   {screenId === 'W-08' && 'Incidents Management (Active & History)'}
-                  {screenId === 'W-09' && `Incident Detail (${currentIncident?.incident_code || '#INC-2045'})`}
+                  {screenId === 'W-09' && `Incident Detail (${currentIncident?.incident_code || '#INC'})`}
                   {screenId === 'W-12' && 'Registered Panels Directory (Read-Only)'}
                   {screenId === 'W-13' && 'Panel & Customer Full Record'}
                   {screenId === 'W-14' && 'Customers Directory & Account Status'}
                   {screenId === 'W-15' && 'Offline Panels & Sensor Faults Monitor'}
                   {screenId === 'W-16' && 'Immutable Legal Audit Log'}
                   {screenId === 'W-17' && 'Admin Notifications Center'}
-                  {screenId === 'W-18' && 'Operators, Roles & 8-Hour Shifts (Phase 2)'}
+                  {screenId === 'W-18' && 'Operators & Role Access Management'}
                   {screenId === 'W-19' && 'Admin Console & SLA Timer Settings'}
                   {screenId === 'W-20' && 'System Error & Connection Recovery States'}
                   {screenId === 'W-21' && 'Master Layout Shell & Reusable UI States'}
@@ -716,7 +1024,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   styles.liveServerPill,
                   !serverConnected && { borderColor: COLORS.dangerBorder, backgroundColor: COLORS.dangerCardBg },
                 ]}
-                onPress={() => setSimulatedNoInternet(!simulatedNoInternet)}
+                onPress={refreshData}
               >
                 <View
                   style={[
@@ -738,16 +1046,27 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 <Text style={{ fontSize: 15 }}>🔔</Text>
                 {kpis.unread_notifications > 0 && (
                   <View style={styles.bellBadge}>
-                    <Text style={styles.bellBadgeText}>{kpis.unread_notifications}</Text>
+                    <Text style={styles.bellBadgeText}>
+                      {kpis.unread_notifications > 99 ? '99+' : String(kpis.unread_notifications)}
+                    </Text>
                   </View>
                 )}
               </TouchableOpacity>
 
               <TouchableOpacity style={styles.profilePill} onPress={() => navigateTo('W-19')}>
                 <View style={styles.avatarCircle}>
-                  <Text style={styles.avatarText}>H</Text>
+                  <Text style={styles.avatarText}>
+                    {String(adminUser?.full_name || settingsAdminName || 'A').charAt(0).toUpperCase()}
+                  </Text>
                 </View>
-                <Text style={styles.profilePillText}>{settingsAdminName}</Text>
+                <Text style={styles.profilePillText}>
+                  {adminUser?.full_name || settingsAdminName}
+                </Text>
+                <StatusBadge
+                  label={isAdminRole ? 'ADMIN' : 'OPERATOR'}
+                  tone={isAdminRole ? 'info' : 'purple'}
+                  small
+                />
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -776,7 +1095,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     <Text style={[styles.kpiValue, { color: '#ffffff' }]}>
                       {kpis.total_panels.toLocaleString()}
                     </Text>
-                    <Text style={[styles.kpiSub, { color: COLORS.accentCyan }]}>Open W-12 →</Text>
+                    <Text style={[styles.kpiSub, { color: COLORS.accentCyan }]}>View All Panels →</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -790,7 +1109,11 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     <Text style={[styles.kpiValue, { color: COLORS.safeText }]}>
                       {kpis.online_panels.toLocaleString()}
                     </Text>
-                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>97.7% Healthy</Text>
+                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>
+                      {kpis.total_panels > 0
+                        ? `${Math.round((kpis.online_panels / kpis.total_panels) * 100)}% Healthy`
+                        : '0% Healthy'}
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -801,21 +1124,28 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     <Text style={[styles.kpiValue, { color: COLORS.warningText }]}>
                       {kpis.offline_panels}
                     </Text>
-                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>Open W-15 →</Text>
+                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>View Offline →</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={[styles.kpiCard, { borderColor: COLORS.dangerBorder }]}
                     onPress={() => {
-                      playEmergencyTone('fire');
-                      setShowGlobalAlertModal(true);
+                      if (activeIncidents.length > 0) {
+                        setOverlayMuted(false);
+                        if (fireSoundEnabled) playEmergencyTone('fire');
+                        setShowGlobalAlertModal(true);
+                      } else {
+                        navigateTo('W-08');
+                      }
                     }}
                   >
                     <Text style={styles.kpiLabel}>IN ALARM NOW</Text>
                     <Text style={[styles.kpiValue, { color: COLORS.dangerSoftText }]}>
                       {kpis.in_alarm_panels}
                     </Text>
-                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>CRITICAL</Text>
+                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>
+                      {kpis.in_alarm_panels > 0 ? 'CRITICAL' : 'Normal'}
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -901,7 +1231,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                             </Text>
                           </View>
                           <ActionButton
-                            title={isConfirmed ? 'Handle Now (W-09) →' : 'Open Card (W-09) →'}
+                            title={isConfirmed ? 'Handle Now →' : 'Open Incident →'}
                             variant={isConfirmed ? 'danger' : 'primary'}
                             small
                             onPress={() => navigateTo('W-09', { incidentId: inc.id })}
@@ -912,41 +1242,58 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   )}
                 </View>
 
-                {/* Recent System-Wide Activity Stream matching Figma W-06 */}
+                {/* Latest 10 Important Live Events + "See All Logs →" (AD-012) */}
                 <View style={styles.surfaceCard}>
                   <View style={styles.sectionHeaderRow}>
-                    <Text style={styles.sectionTitle}>RECENT SYSTEM-WIDE ACTIVITY STREAM</Text>
-                    <Text style={styles.sectionMetaText}>
-                      States Supported: Live • Skeleton Loading • Empty • Retry Error
-                    </Text>
+                    <View>
+                      <Text style={styles.sectionTitle}>LATEST IMPORTANT LIVE EVENTS (LAST 10)</Text>
+                      <Text style={styles.sectionMetaText}>
+                        Real-time fire alarms, silences, panel online/offline & sensor telemetry
+                      </Text>
+                    </View>
+                    <ActionButton
+                      title="See All Logs →"
+                      variant="secondary"
+                      small
+                      onPress={() => navigateTo('W-16')}
+                    />
                   </View>
 
-                  {recentActivity.map((act) => {
-                    const isFire = act.event_type === 'fire_alarm';
-                    const isOffline = act.event_type.includes('offline');
-                    const isTest = act.event_type === 'self_test';
-                    return (
-                      <View key={act.id} style={styles.activityStreamRow}>
-                        <Text style={styles.activityTimeText}>{act.created_pkt}</Text>
-                        <Text
-                          style={[
-                            styles.activityDescText,
-                            {
-                              color: isFire
-                                ? COLORS.dangerSoftText
-                                : isOffline
-                                ? COLORS.warningText
-                                : isTest
-                                ? COLORS.accentCyan
-                                : COLORS.safeText,
-                            },
-                          ]}
-                        >
-                          {act.title} — {act.location_text}
-                        </Text>
-                      </View>
-                    );
-                  })}
+                  {recentActivity.length === 0 ? (
+                    <View style={styles.emptyBox}>
+                      <Text style={styles.emptyBoxTitle}>No Live Events Yet</Text>
+                      <Text style={styles.emptyBoxSub}>
+                        Live hardware and incident activity will stream here automatically.
+                      </Text>
+                    </View>
+                  ) : (
+                    recentActivity.slice(0, 10).map((act) => {
+                      const isFire = act.event_type === 'fire_alarm';
+                      const isOffline = String(act.event_type || '').includes('offline');
+                      const isTest = act.event_type === 'self_test';
+                      return (
+                        <View key={act.id} style={styles.activityStreamRow}>
+                          <Text style={styles.activityTimeText}>{act.created_pkt}</Text>
+                          <Text
+                            style={[
+                              styles.activityDescText,
+                              {
+                                color: isFire
+                                  ? COLORS.dangerSoftText
+                                  : isOffline
+                                  ? COLORS.warningText
+                                  : isTest
+                                  ? COLORS.accentCyan
+                                  : COLORS.safeText,
+                              },
+                            ]}
+                          >
+                            {act.title} — {act.location_text}
+                          </Text>
+                        </View>
+                      );
+                    })
+                  )}
                 </View>
               </View>
             )}
@@ -976,13 +1323,11 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     </TouchableOpacity>
                   </View>
 
-                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', flex: 1, justifyContent: 'flex-end' }}>
-                    <TextInput
-                      style={styles.searchInput}
+                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', flex: 1, justifyContent: 'flex-end', alignItems: 'center' }}>
+                    <SearchInputWithClear
                       value={incidentSearch}
                       onChangeText={setIncidentSearch}
                       placeholder="Search Incident ID, Panel ID, Address, Phone..."
-                      placeholderTextColor={COLORS.textMuted}
                     />
                     {['All', 'New', 'User Confirmed Fire', 'Acknowledged', 'Closed'].map((st) => (
                       <TouchableOpacity
@@ -993,6 +1338,14 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                         <Text style={styles.filterChipText}>{st}</Text>
                       </TouchableOpacity>
                     ))}
+                    {(incidentSearch || incidentStatusFilter !== 'All') && (
+                      <TouchableOpacity
+                        style={styles.filterChip}
+                        onPress={() => { setIncidentSearch(''); setIncidentStatusFilter('All'); }}
+                      >
+                        <Text style={[styles.filterChipText, { color: COLORS.dangerSoftText }]}>↺ Reset</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 </View>
 
@@ -1077,7 +1430,11 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     <Text style={styles.w09HeaderUrgentText}>
                       {currentIncident.status === 'Closed'
                         ? `CLOSED (${currentIncident.outcome}) • Reason: ${currentIncident.close_reason}`
-                        : 'ACT NOW — USER PRESSED 1! • Target response within 1 minute'}
+                        : `Triggered: ${currentIncident.raised_pkt || 'Just now'} • ${
+                            currentIncident.siren_silenced
+                              ? 'Siren Silenced'
+                              : 'ACT NOW — Target response within 1 minute'
+                          }`}
                     </Text>
                   </View>
 
@@ -1367,25 +1724,25 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
             {screenId === 'W-12' && (
               <View style={styles.surfaceCard}>
                 <View style={styles.filterBarRow}>
-                  <TextInput
-                    style={styles.searchInput}
+                  <SearchInputWithClear
                     value={panelSearch}
                     onChangeText={setPanelSearch}
                     placeholder="Search Panel ID, Location, Address, Phone..."
-                    placeholderTextColor={COLORS.textMuted}
                   />
-                  <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                  <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                     {['All', 'Working', 'Offline', 'In Alarm', 'Deleted'].map((st) => (
                       <TouchableOpacity
                         key={st}
                         style={[styles.filterChip, panelStatusFilter === st && styles.filterChipActive]}
                         onPress={() => setPanelStatusFilter(st)}
                       >
-                        <Text style={styles.filterChipText}>{st}</Text>
+                        <Text style={styles.filterChipText}>
+                          {st === 'Working' ? 'Online' : st === 'Deleted' ? `Deleted (${deletedPanels.length})` : st}
+                        </Text>
                       </TouchableOpacity>
                     ))}
                   </View>
-                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                     {['All', 'Lahore', 'Islamabad', 'Karachi'].map((city) => (
                       <TouchableOpacity
                         key={city}
@@ -1395,65 +1752,128 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                         <Text style={styles.filterChipText}>{city}</Text>
                       </TouchableOpacity>
                     ))}
+                    {(panelSearch || panelStatusFilter !== 'All' || panelCityFilter !== 'All') && (
+                      <TouchableOpacity
+                        style={styles.filterChip}
+                        onPress={() => { setPanelSearch(''); setPanelStatusFilter('All'); setPanelCityFilter('All'); }}
+                      >
+                        <Text style={[styles.filterChipText, { color: COLORS.dangerSoftText }]}>↺ Reset</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 </View>
 
-                {panels
-                  .filter((p) => (panelStatusFilter === 'All' ? true : p.status === panelStatusFilter))
-                  .filter((p) => (panelCityFilter === 'All' ? true : p.city === panelCityFilter))
-                  .filter((p) => {
+                {panelStatusFilter === 'Deleted' ? (
+                  deletedPanels.filter((dp) => {
+                    if (panelCityFilter !== 'All' && String(dp.city || '') !== panelCityFilter) return false;
                     if (!panelSearch.trim()) return true;
                     const q = panelSearch.toLowerCase();
                     return (
-                      p.panel_uid.toLowerCase().includes(q) ||
-                      p.location_name.toLowerCase().includes(q) ||
-                      p.customer_name.toLowerCase().includes(q) ||
-                      p.full_address.toLowerCase().includes(q) ||
-                      p.primary_phone.toLowerCase().includes(q)
+                      String(dp.panel_uid || '').toLowerCase().includes(q) ||
+                      String(dp.panel_name || '').toLowerCase().includes(q) ||
+                      String(dp.customer_name || '').toLowerCase().includes(q) ||
+                      String(dp.customer_email || '').toLowerCase().includes(q) ||
+                      String(dp.full_address || '').toLowerCase().includes(q)
                     );
-                  })
-                  .map((p) => (
-                    <TouchableOpacity
-                      key={p.id}
-                      style={styles.tableRowCard}
-                      onPress={() => navigateTo('W-13', { panelId: p.id })}
-                    >
-                      <View style={{ flex: 1, gap: 4 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                          <Text style={styles.rowPrimaryTitle}>
-                            {p.panel_uid} • {p.location_name} ({p.customer_name})
-                          </Text>
-                          <StatusBadge
-                            label={p.status === 'Working' ? 'Online' : p.status}
-                            tone={
-                              p.status === 'Working'
-                                ? 'safe'
-                                : p.status === 'In Alarm'
-                                ? 'danger'
-                                : p.status === 'Offline'
-                                ? 'warning'
-                                : 'muted'
-                            }
-                            small
-                          />
-                          <StatusBadge label={`${p.floor_count || 0} Floors`} tone="muted" small />
-                          <StatusBadge label={`${p.sensor_count || 0} Sensors`} tone="info" small />
+                  }).length === 0 ? (
+                    <View style={styles.emptyBox}>
+                      <Text style={styles.emptyBoxTitle}>No Deleted Panels Recorded</Text>
+                      <Text style={styles.emptyBoxSub}>
+                        Removed or unlinked homeowner panels are preserved here for audit &amp; compliance history.
+                      </Text>
+                    </View>
+                  ) : (
+                    deletedPanels
+                      .filter((dp) => (panelCityFilter === 'All' ? true : String(dp.city || '') === panelCityFilter))
+                      .filter((dp) => {
+                        if (!panelSearch.trim()) return true;
+                        const q = panelSearch.toLowerCase();
+                        return (
+                          String(dp.panel_uid || '').toLowerCase().includes(q) ||
+                          String(dp.panel_name || '').toLowerCase().includes(q) ||
+                          String(dp.customer_name || '').toLowerCase().includes(q) ||
+                          String(dp.customer_email || '').toLowerCase().includes(q) ||
+                          String(dp.full_address || '').toLowerCase().includes(q)
+                        );
+                      })
+                      .map((dp) => (
+                        <View key={dp.id} style={[styles.tableRowCard, { borderColor: COLORS.dangerBorder }]}>
+                          <View style={{ flex: 1, gap: 4 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                              <Text style={styles.rowPrimaryTitle}>
+                                {dp.panel_uid} • {dp.panel_name} ({dp.customer_name || 'Former Owner'})
+                              </Text>
+                              <StatusBadge label="DELETED" tone="danger" small />
+                              <StatusBadge label={`${dp.sensor_count || 0} Sensors at Removal`} tone="muted" small />
+                            </View>
+                            <Text style={styles.rowSubText}>
+                              Address: {dp.full_address || dp.city || '—'} • Email: {dp.customer_email || '—'} • Phone: {dp.primary_phone || '—'}
+                            </Text>
+                            <Text style={styles.rowMetaText}>
+                              Deleted At: {dp.deleted_pkt} • Reason: {dp.deleted_reason || 'Removed by homeowner'}
+                            </Text>
+                          </View>
                         </View>
-                        <Text style={styles.rowSubText}>
-                          {p.full_address} • Primary: {p.primary_phone} • Secondary: {p.secondary_phone || '—'}
-                        </Text>
-                        <Text style={styles.rowMetaText}>
-                          DIP Main Addr: {p.main_address || p.link_address_32bit || '—'} • Last Seen: {p.last_seen_pkt}
-                        </Text>
-                      </View>
-                      <ActionButton
-                        title="Full Record (W-13) →"
-                        variant="secondary"
-                        small
+                      ))
+                  )
+                ) : (
+                  panels
+                    .filter((p) => (panelStatusFilter === 'All' ? true : p.status === panelStatusFilter))
+                    .filter((p) => (panelCityFilter === 'All' ? true : p.city === panelCityFilter))
+                    .filter((p) => {
+                      if (!panelSearch.trim()) return true;
+                      const q = panelSearch.toLowerCase();
+                      return (
+                        String(p.panel_uid || '').toLowerCase().includes(q) ||
+                        String(p.location_name || '').toLowerCase().includes(q) ||
+                        String(p.customer_name || '').toLowerCase().includes(q) ||
+                        String(p.full_address || '').toLowerCase().includes(q) ||
+                        String(p.primary_phone || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((p) => (
+                      <TouchableOpacity
+                        key={p.id}
+                        style={styles.tableRowCard}
                         onPress={() => navigateTo('W-13', { panelId: p.id })}
-                      />
-                    </TouchableOpacity>
-                  ))}
+                      >
+                        <View style={{ flex: 1, gap: 4 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                            <Text style={styles.rowPrimaryTitle}>
+                              {p.panel_uid} • {p.location_name} ({p.customer_name})
+                            </Text>
+                            <StatusBadge
+                              label={p.status === 'Working' ? 'Online' : p.status}
+                              tone={
+                                p.status === 'Working'
+                                  ? 'safe'
+                                  : p.status === 'In Alarm'
+                                  ? 'danger'
+                                  : p.status === 'Offline'
+                                  ? 'warning'
+                                  : 'muted'
+                              }
+                              small
+                            />
+                            <StatusBadge label={`${p.floor_count || 0} Floors`} tone="muted" small />
+                            <StatusBadge label={`${p.sensor_count || 0} Sensors`} tone="info" small />
+                          </View>
+                          <Text style={styles.rowSubText}>
+                            {p.full_address} • Primary: {p.primary_phone} • Secondary: {p.secondary_phone || '—'}
+                          </Text>
+                          <Text style={styles.rowMetaText}>
+                            DIP Main Addr: {p.main_address || p.link_address_32bit || '—'} • Last Seen: {p.last_seen_pkt}
+                          </Text>
+                        </View>
+                        <ActionButton
+                          title="View Record →"
+                          variant="secondary"
+                          small
+                          onPress={() => navigateTo('W-13', { panelId: p.id })}
+                        />
+                      </TouchableOpacity>
+                    ))
+                )}
               </View>
             )}
 
@@ -1494,6 +1914,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                       ['Primary Phone', currentPanel.primary_phone],
                       ['Secondary Phone', currentPanel.secondary_phone || '—'],
                       ['Street Address', currentPanel.full_address],
+                      ...(currentPanel.manual_address ? [['Manual Address / Landmark', currentPanel.manual_address]] : []),
                     ].map(([k, v]) => (
                       <View key={k} style={styles.kvRow}>
                         <Text style={styles.kvKey}>{k}</Text>
@@ -1582,14 +2003,12 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
             {screenId === 'W-14' && (
               <View style={styles.surfaceCard}>
                 <View style={styles.filterBarRow}>
-                  <TextInput
-                    style={styles.searchInput}
+                  <SearchInputWithClear
                     value={customerSearch}
                     onChangeText={setCustomerSearch}
                     placeholder="Search Customer Name, Email, Phone..."
-                    placeholderTextColor={COLORS.textMuted}
                   />
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                     {['All', 'Active', 'Inactive', 'Deleted'].map((st) => (
                       <TouchableOpacity
                         key={st}
@@ -1599,6 +2018,14 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                         <Text style={styles.filterChipText}>{st}</Text>
                       </TouchableOpacity>
                     ))}
+                    {(customerSearch || customerStatusFilter !== 'All') && (
+                      <TouchableOpacity
+                        style={styles.filterChip}
+                        onPress={() => { setCustomerSearch(''); setCustomerStatusFilter('All'); }}
+                      >
+                        <Text style={[styles.filterChipText, { color: COLORS.dangerSoftText }]}>↺ Reset</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 </View>
 
@@ -1750,13 +2177,21 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                       Protected by SQL BEFORE UPDATE / DELETE triggers • Retained permanently even after account deletion
                     </Text>
                   </View>
-                  <TextInput
-                    style={styles.searchInput}
-                    value={auditSearch}
-                    onChangeText={setAuditSearch}
-                    placeholder="Filter by Incident ID, Actor, Action, Panel..."
-                    placeholderTextColor={COLORS.textMuted}
-                  />
+                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <SearchInputWithClear
+                      value={auditSearch}
+                      onChangeText={setAuditSearch}
+                      placeholder="Filter by Incident ID, Actor, Action, Panel..."
+                    />
+                    {(auditSearch || auditActorFilter !== 'All') && (
+                      <TouchableOpacity
+                        style={styles.filterChip}
+                        onPress={() => { setAuditSearch(''); setAuditActorFilter('All'); }}
+                      >
+                        <Text style={[styles.filterChipText, { color: COLORS.dangerSoftText }]}>↺ Reset</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
 
                 <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
@@ -1829,152 +2264,287 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     title="✓ Mark All as Read"
                     variant="secondary"
                     small
+                    disabled={kpis.unread_notifications === 0}
                     onPress={async () => {
                       await apiRequest('/admin/notifications/mark-all-read', 'POST', {});
                       showToast('All admin notifications marked as read.');
+                      refreshData();
                     }}
                   />
                 </View>
 
-                {notifications.map((n) => (
-                  <TouchableOpacity
-                    key={n.id}
-                    style={[
-                      styles.tableRowCard,
-                      !n.is_read && { borderColor: COLORS.primaryBorder, backgroundColor: '#13203d' },
-                    ]}
-                    onPress={() =>
-                      navigateTo(n.target_screen || 'W-09', {
-                        incidentId: n.incident_id || 1,
-                        panelId: n.panel_id || 1,
-                      })
-                    }
-                  >
-                    <View style={{ flex: 1, gap: 4 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        <StatusBadge
-                          label={n.is_read ? 'READ' : 'UNREAD'}
-                          tone={n.is_read ? 'muted' : 'danger'}
-                          small
-                        />
-                        <Text style={styles.rowPrimaryTitle}>{n.title}</Text>
-                      </View>
-                      <Text style={styles.rowSubText}>{n.body}</Text>
-                      <Text style={styles.rowMetaText}>{n.created_pkt}</Text>
-                    </View>
-                    <Text style={styles.linkText}>Open {n.target_screen} →</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
-
-            {/* ==============================================================
-                W-18: OPERATORS, ROLES & 8-HOUR SHIFTS (PHASE 2 / US-ADM-22..23)
-               ============================================================== */}
-            {screenId === 'W-18' && (
-              <View style={styles.w13TwoColGrid}>
-                <View style={styles.w09ColumnCard}>
-                  <View style={styles.sectionHeaderRow}>
-                    <Text style={styles.w09ColHeader}>OPERATORS & 8-HOUR SHIFT ROSTER</Text>
-                    <StatusBadge label="Phase 2 Ready" tone="purple" small />
+                {notifications.length === 0 ? (
+                  <View style={styles.emptyBox}>
+                    <Text style={styles.emptyBoxTitle}>No Notifications Yet</Text>
+                    <Text style={styles.emptyBoxSub}>
+                      Fire alarms, panel status alerts, and sensor events will appear here.
+                    </Text>
                   </View>
-                  {operators.map((op) => (
-                    <View key={op.id} style={styles.tableRowCard}>
+                ) : (
+                  notifications.map((n) => (
+                    <TouchableOpacity
+                      key={n.id}
+                      style={[
+                        styles.tableRowCard,
+                        !n.is_read && { borderColor: COLORS.primaryBorder, backgroundColor: '#13203d' },
+                      ]}
+                      onPress={async () => {
+                        if (!n.is_read) {
+                          try {
+                            await apiRequest(`/admin/notifications/${n.id}/read`, 'PUT', {});
+                            refreshData();
+                          } catch {}
+                        }
+                        navigateTo(n.target_screen || 'W-09', {
+                          incidentId: n.incident_id || undefined,
+                          panelId: n.panel_id || undefined,
+                        });
+                      }}
+                    >
                       <View style={{ flex: 1, gap: 4 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                          <Text style={styles.rowPrimaryTitle}>{op.full_name}</Text>
-                          <StatusBadge label={op.role.toUpperCase()} tone="info" small />
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                           <StatusBadge
-                            label={op.account_status}
-                            tone={op.account_status === 'Active' ? 'safe' : 'warning'}
+                            label={n.is_read ? 'READ' : 'UNREAD'}
+                            tone={n.is_read ? 'muted' : 'danger'}
                             small
                           />
+                          <Text style={[styles.rowPrimaryTitle, n.is_read && { color: COLORS.textSecondary }]}>
+                            {n.title}
+                          </Text>
                         </View>
-                        <Text style={styles.rowSubText}>{op.email}</Text>
-                        <Text style={styles.rowMetaText}>{op.shift_label || 'Shift A • 08:00–16:00 PKT'}</Text>
+                        <Text style={styles.rowSubText}>{n.body}</Text>
+                        <Text style={styles.rowMetaText}>{n.created_pkt}</Text>
                       </View>
-                      {op.id !== 1 && (
-                        <ActionButton
-                          title={op.account_status === 'Active' ? 'Deactivate' : 'Reactivate'}
-                          variant="secondary"
-                          small
-                          onPress={async () => {
-                            await apiRequest(`/admin/operators/${op.id}/toggle`, 'POST', {});
-                            showToast(`Updated operator ${op.full_name} status.`);
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                        <Text style={styles.linkText}>Open →</Text>
+                        <TouchableOpacity
+                          style={styles.deleteIconBtn}
+                          onPress={async (e) => {
+                            if (e && e.stopPropagation) e.stopPropagation();
+                            try {
+                              await apiRequest(`/admin/notifications/${n.id}`, 'DELETE', {});
+                              showToast('Notification deleted.');
+                              refreshData();
+                            } catch {}
                           }}
-                        />
-                      )}
-                    </View>
-                  ))}
-                </View>
-
-                <View style={styles.w09ColumnCard}>
-                  <Text style={styles.w09ColHeader}>INVITE NEW OPERATOR (US-ADM-22)</Text>
-                  <Text style={[styles.immutableSubNote, { marginBottom: 14 }]}>
-                    Operators have read-only access to customer data and full incident handling permissions. Every audit entry records the operator's name.
-                  </Text>
-                  <LabeledInput
-                    label="OPERATOR FULL NAME"
-                    value={opName}
-                    onChangeText={setOpName}
-                    placeholder="e.g. Hamza Tariq"
-                  />
-                  <LabeledInput
-                    label="OFFICIAL EMAIL"
-                    value={opEmail}
-                    onChangeText={setOpEmail}
-                    placeholder="hamza.operator@smartfire.pk"
-                  />
-                  <LabeledInput
-                    label="ASSIGNED 8-HOUR SHIFT"
-                    value={opShift}
-                    onChangeText={setOpShift}
-                    placeholder="Shift B • 16:00–00:00 PKT"
-                  />
-                  <ActionButton
-                    title="+ Create Operator & Send Invite"
-                    disabled={!opName.trim() || !opEmail.includes('@')}
-                    onPress={async () => {
-                      await apiRequest('/admin/operators', 'POST', {
-                        fullName: opName,
-                        email: opEmail,
-                        role: opRole,
-                        shiftLabel: opShift,
-                      });
-                      setOpName('');
-                      setOpEmail('');
-                      showToast('Operator account provisioned and logged in Audit Log.');
-                    }}
-                  />
-                </View>
+                        >
+                          <Text style={{ color: COLORS.dangerSoftText, fontSize: 12, fontWeight: '800' }}>✕</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </TouchableOpacity>
+                  ))
+                )}
               </View>
             )}
 
             {/* ==============================================================
-                W-19: ADMIN CONSOLE SETTINGS (US-ADM-24..26)
+                W-18: OPERATORS & ROLE ACCESS MANAGEMENT (Admin Only — AD-005/039/064)
+               ============================================================== */}
+            {screenId === 'W-18' && (
+              !isAdminRole ? (
+                <View style={styles.surfaceCard}>
+                  <Text style={styles.sectionTitle}>ACCESS RESTRICTED</Text>
+                  <Text style={[styles.rowSubText, { marginTop: 8 }]}>
+                    Only Admin accounts can provision, edit, or deactivate Operator accounts.
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.w13TwoColGrid}>
+                  <View style={styles.w09ColumnCard}>
+                    <View style={styles.sectionHeaderRow}>
+                      <Text style={styles.w09ColHeader}>OPERATORS & ADMIN ROSTER</Text>
+                      <StatusBadge label={`${operators.length} Accounts`} tone="info" small />
+                    </View>
+                    {operators.map((op) => (
+                      <View key={op.id} style={styles.tableRowCard}>
+                        <View style={{ flex: 1, gap: 4 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <Text style={styles.rowPrimaryTitle}>{op.full_name}</Text>
+                            <StatusBadge
+                              label={String(op.role || 'operator').toUpperCase()}
+                              tone={op.role === 'admin' ? 'info' : 'purple'}
+                              small
+                            />
+                            <StatusBadge
+                              label={op.account_status}
+                              tone={op.account_status === 'Active' ? 'safe' : 'danger'}
+                              small
+                            />
+                          </View>
+                          <Text style={styles.rowSubText}>{op.email}</Text>
+                        </View>
+                        {op.id !== 1 && op.id !== adminUser?.id && (
+                          <ActionButton
+                            title={op.account_status === 'Active' ? 'Deactivate' : 'Reactivate'}
+                            variant={op.account_status === 'Active' ? 'danger' : 'safe'}
+                            small
+                            onPress={async () => {
+                              try {
+                                await apiRequest(`/admin/operators/${op.id}/toggle`, 'POST', {
+                                  actorUserId: adminUser?.id || 1,
+                                });
+                                showToast(`Updated operator ${op.full_name} status.`);
+                                refreshData();
+                              } catch {}
+                            }}
+                          />
+                        )}
+                      </View>
+                    ))}
+                  </View>
+
+                  <View style={styles.w09ColumnCard}>
+                    <Text style={styles.w09ColHeader}>CREATE NEW OPERATOR ACCOUNT</Text>
+                    <Text style={[styles.immutableSubNote, { marginBottom: 14 }]}>
+                      Operators can monitor and handle incidents with read-only access to customer records. Credentials are emailed automatically.
+                    </Text>
+                    <LabeledInput
+                      label="OPERATOR FULL NAME"
+                      required
+                      value={opName}
+                      onChangeText={setOpName}
+                      placeholder="e.g. Hamza Tariq"
+                    />
+                    <LabeledInput
+                      label="OFFICIAL EMAIL"
+                      required
+                      value={opEmail}
+                      onChangeText={setOpEmail}
+                      placeholder="hamza.operator@smartfire.pk"
+                      errorText={opEmail.trim() && !isValidAdminEmail(opEmail) ? 'Enter a valid email address' : ''}
+                    />
+                    <LabeledInput
+                      label="INITIAL PASSWORD"
+                      required
+                      value={opPassword}
+                      onChangeText={setOpPassword}
+                      placeholder="Minimum 8 characters (no spaces)"
+                      secureTextEntry={!showOpPassword}
+                      rightTag={showOpPassword ? 'HIDE' : 'SHOW'}
+                      onRightTagPress={() => setShowOpPassword((v) => !v)}
+                      errorText={
+                        /\s/.test(opPassword)
+                          ? 'Password cannot contain spaces'
+                          : opPassword.length > 0 && opPassword.length < 8
+                          ? 'Minimum 8 characters required'
+                          : ''
+                      }
+                    />
+                    <ActionButton
+                      title="+ Create Operator & Send Credentials"
+                      loading={loading}
+                      disabled={
+                        !opName.trim() ||
+                        !isValidAdminEmail(opEmail) ||
+                        opPassword.length < 8 ||
+                        /\s/.test(opPassword)
+                      }
+                      onPress={async () => {
+                        try {
+                          const res = await apiRequest('/admin/operators', 'POST', {
+                            actorUserId: adminUser?.id || 1,
+                            fullName: opName.trim(),
+                            email: opEmail.trim(),
+                            password: opPassword,
+                            role: opRole,
+                          });
+                          setOpName('');
+                          setOpEmail('');
+                          setOpPassword('');
+                          setShowOpPassword(false);
+                          if (res?.emailError) {
+                            showToast(`Operator created (email note: ${res.emailError}).`);
+                          } else {
+                            showToast('Operator account created & welcome email sent.');
+                          }
+                          refreshData();
+                        } catch {}
+                      }}
+                    />
+                  </View>
+                </View>
+              )
+            )}
+
+            {/* ==============================================================
+                W-19: ADMIN CONSOLE SETTINGS (US-ADM-24..26 / AD-040/052/065)
                ============================================================== */}
             {screenId === 'W-19' && (
               <View style={styles.w13TwoColGrid}>
                 <View style={styles.w09ColumnCard}>
-                  <Text style={styles.w09ColHeader}>ALERT SOUND & SLA TIMERS (US-ADM-25)</Text>
-                  <View style={styles.deliveryStatusCard}>
-                    <Text style={{ color: COLORS.dangerLight, fontSize: 12, fontWeight: '700' }}>
-                      🔒 Safety Lock: Critical Fire Alert sound is permanently ON and cannot be muted in settings.
-                    </Text>
+                  <Text style={styles.w09ColHeader}>ALERT SOUND & SLA TIMERS</Text>
+                  {!isAdminRole && (
+                    <View style={styles.deliveryStatusCard}>
+                      <Text style={{ color: COLORS.warningText, fontSize: 12, fontWeight: '700' }}>
+                        🔒 View-Only for Operators: System SLA & Dispatch Settings can only be modified by an Admin.
+                      </Text>
+                    </View>
+                  )}
+
+                  {/* Working Fire Alert & Non-Fire Alert Sound Toggles (AD-052) */}
+                  <View style={styles.settingToggleRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.rowPrimaryTitle}>Critical Fire Siren Sound</Text>
+                      <Text style={styles.rowMetaText}>
+                        Audible repeating siren when Global Fire Overlay triggers
+                      </Text>
+                    </View>
+                    <Switch
+                      value={fireSoundEnabled}
+                      disabled={!isAdminRole}
+                      onValueChange={(val) => {
+                        setFireSoundEnabled(val);
+                        if (!val) setOverlayMuted(true);
+                      }}
+                      trackColor={{ false: '#334155', true: '#ef4444' }}
+                      thumbColor="#ffffff"
+                    />
+                  </View>
+
+                  <View style={styles.settingToggleRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.rowPrimaryTitle}>Non-Fire / Panel Offline Chime</Text>
+                      <Text style={styles.rowMetaText}>
+                        Audible alert tone for offline panel &amp; low battery faults
+                      </Text>
+                    </View>
+                    <Switch
+                      value={nonFireSound}
+                      disabled={!isAdminRole}
+                      onValueChange={setNonFireSound}
+                      trackColor={{ false: '#334155', true: '#3b82f6' }}
+                      thumbColor="#ffffff"
+                    />
                   </View>
 
                   <LabeledInput
-                    label="1-MINUTE FIRE CONFIRMATION SLA (SECONDS)"
+                    label="1-MINUTE FIRE CONFIRMATION SLA (15–600 SECONDS)"
+                    required
+                    editable={isAdminRole}
                     value={sla1Min}
-                    onChangeText={setSla1Min}
+                    onChangeText={(v) => setSla1Min(v.replace(/[^0-9]/g, ''))}
+                    errorText={
+                      sla1Min && (Number(sla1Min) < 15 || Number(sla1Min) > 600)
+                        ? 'Enter a number between 15 and 600 seconds'
+                        : ''
+                    }
                   />
                   <LabeledInput
-                    label="5-MINUTE FINAL DECISION SLA (SECONDS)"
+                    label="5-MINUTE FINAL DECISION SLA (15–1800 SECONDS)"
+                    required
+                    editable={isAdminRole}
                     value={sla5Min}
-                    onChangeText={setSla5Min}
+                    onChangeText={(v) => setSla5Min(v.replace(/[^0-9]/g, ''))}
+                    errorText={
+                      sla5Min && (Number(sla5Min) < 15 || Number(sla5Min) > 1800)
+                        ? 'Enter a number between 15 and 1800 seconds'
+                        : ''
+                    }
                   />
                   <LabeledInput
-                    label="INCIDENT DISPATCH EMAIL RECIPIENTS (US-ADM-26)"
+                    label="INCIDENT DISPATCH EMAIL RECIPIENTS (COMMA SEPARATED)"
+                    required
+                    editable={isAdminRole}
                     value={incidentEmailRecip}
                     onChangeText={setIncidentEmailRecip}
                   />
@@ -1988,31 +2558,62 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                         showToast('Playing browser fire alert synthesizer test tone.');
                       }}
                     />
-                    <ActionButton
-                      title="Save Console Settings"
-                      onPress={async () => {
-                        await apiRequest('/admin/settings', 'PUT', {
-                          adminName: settingsAdminName,
-                          sla_confirm_fire_seconds: sla1Min,
-                          sla_final_decision_seconds: sla5Min,
-                          non_fire_sound_enabled: nonFireSound,
-                          incident_email_recipient: incidentEmailRecip,
-                        });
-                        showToast('SLA Timer & Console settings saved to Audit Log.');
-                      }}
-                    />
+                    {isAdminRole && (
+                      <ActionButton
+                        title="Save Console Settings"
+                        loading={loading}
+                        onPress={async () => {
+                          const s1 = Number(sla1Min);
+                          const s5 = Number(sla5Min);
+                          if (!Number.isFinite(s1) || s1 < 15 || s1 > 600) {
+                            showToast('1-Minute SLA must be between 15 and 600 seconds.', 'danger');
+                            return;
+                          }
+                          if (!Number.isFinite(s5) || s5 < 15 || s5 > 1800) {
+                            showToast('5-Minute SLA must be between 15 and 1800 seconds.', 'danger');
+                            return;
+                          }
+                          const emails = String(incidentEmailRecip || '')
+                            .split(',')
+                            .map((e) => e.trim())
+                            .filter(Boolean);
+                          if (emails.length === 0 || emails.some((e) => !isValidAdminEmail(e))) {
+                            showToast('Enter valid comma-separated dispatch email addresses.', 'danger');
+                            return;
+                          }
+                          try {
+                            await apiRequest('/admin/settings', 'PUT', {
+                              actorUserId: adminUser?.id || 1,
+                              adminName: settingsAdminName.trim(),
+                              sla_confirm_fire_seconds: s1,
+                              sla_final_decision_seconds: s5,
+                              fire_sound_enabled: fireSoundEnabled,
+                              non_fire_sound_enabled: nonFireSound,
+                              incident_email_recipient: emails.join(', '),
+                            });
+                            showToast('Console & sound settings saved to Audit Log.');
+                            refreshData();
+                          } catch {}
+                        }}
+                      />
+                    )}
                   </View>
                 </View>
 
                 <View style={styles.w09ColumnCard}>
-                  <Text style={styles.w09ColHeader}>ADMIN PROFILE & PASSWORD (US-ADM-24)</Text>
+                  <Text style={styles.w09ColHeader}>
+                    {isAdminRole ? 'ADMIN PROFILE & PASSWORD' : 'MY OPERATOR PASSWORD'}
+                  </Text>
                   <LabeledInput
                     label="DISPLAY NAME"
+                    required
+                    editable={isAdminRole}
                     value={settingsAdminName}
                     onChangeText={setSettingsAdminName}
                   />
                   <LabeledInput
                     label="CURRENT PASSWORD"
+                    required
                     value={currPass}
                     onChangeText={setCurrPass}
                     secureTextEntry
@@ -2020,31 +2621,44 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   />
                   <LabeledInput
                     label="NEW PASSWORD"
+                    required
                     value={newPass}
                     onChangeText={setNewPass}
                     secureTextEntry
-                    placeholder="Minimum 8 characters"
+                    placeholder="Minimum 8 characters (no spaces)"
+                    errorText={
+                      /\s/.test(newPass)
+                        ? 'Password cannot contain spaces'
+                        : newPass.length > 0 && newPass.length < 8
+                        ? 'Minimum 8 characters required'
+                        : ''
+                    }
                   />
                   <LabeledInput
                     label="CONFIRM NEW PASSWORD"
+                    required
                     value={confPass}
                     onChangeText={setConfPass}
                     secureTextEntry
                     placeholder="Confirm new password"
+                    errorText={confPass && newPass !== confPass ? 'Passwords do not match' : ''}
                   />
                   <ActionButton
                     title="Update Password"
-                    disabled={!currPass || newPass.length < 8 || newPass !== confPass}
+                    loading={loading}
+                    disabled={!currPass || newPass.length < 8 || /\s/.test(newPass) || newPass !== confPass}
                     onPress={async () => {
-                      await apiRequest('/auth/change-password', 'POST', {
-                        userId: 1,
-                        currentPassword: currPass,
-                        newPassword: newPass,
-                      });
-                      setCurrPass('');
-                      setNewPass('');
-                      setConfPass('');
-                      showToast('Admin password updated successfully.');
+                      try {
+                        await apiRequest('/auth/change-password', 'POST', {
+                          userId: adminUser?.id || 1,
+                          currentPassword: currPass,
+                          newPassword: newPass,
+                        });
+                        setCurrPass('');
+                        setNewPass('');
+                        setConfPass('');
+                        showToast('Password updated successfully.');
+                      } catch {}
                     }}
                   />
                 </View>
@@ -2148,7 +2762,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 overflow: 'hidden',
               }}
             >
-              {/* Full-Width Red Header Bar (Figma 1:2891..1:2898) */}
+              {/* Full-Width Red Header Bar (Manual #1 Date/Time + AD-052 Mute Toggle) */}
               <View
                 style={{
                   backgroundColor: '#dc2626',
@@ -2162,47 +2776,77 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 }}
               >
                 <Text style={{ color: '#ffffff', fontSize: 17, fontWeight: '800', letterSpacing: 0.3 }}>
-                  🔥 EMERGENCY FIRE ALARM — REPEATING SIREN ACTIVE
+                  🔥 EMERGENCY FIRE ALARM — {overlayMuted || !fireSoundEnabled ? 'SIREN MUTED' : 'REPEATING SIREN ACTIVE'}
                 </Text>
-                <View
-                  style={{
-                    backgroundColor: '#7f1d1d',
-                    borderRadius: 999,
-                    paddingVertical: 5,
-                    paddingHorizontal: 14,
-                  }}
-                >
-                  <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '700' }}>
-                    {activeIncidents.length > 1
-                      ? `+${activeIncidents.length - 1} More Queued (${activeIncidents.length} Total)`
-                      : '1 Active in Queue'}
-                  </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <TouchableOpacity
+                    onPress={() => setOverlayMuted((m) => !m)}
+                    style={{
+                      backgroundColor: overlayMuted || !fireSoundEnabled ? '#1e293b' : '#991b1b',
+                      borderWidth: 1,
+                      borderColor: '#fca5a5',
+                      borderRadius: 999,
+                      paddingVertical: 5,
+                      paddingHorizontal: 12,
+                    }}
+                  >
+                    <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '800' }}>
+                      {overlayMuted || !fireSoundEnabled ? '🔇 Sound Muted (Unmute)' : '🔊 Mute Siren'}
+                    </Text>
+                  </TouchableOpacity>
+                  <View
+                    style={{
+                      backgroundColor: '#7f1d1d',
+                      borderRadius: 999,
+                      paddingVertical: 5,
+                      paddingHorizontal: 14,
+                    }}
+                  >
+                    <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '700' }}>
+                      {activeIncidents.length > 1
+                        ? `+${activeIncidents.length - 1} More Queued (${activeIncidents.length} Total)`
+                        : '1 Active in Queue'}
+                    </Text>
+                  </View>
                 </View>
               </View>
 
-              {/* Card Body (Figma 1:2899..1:2911) */}
+              {/* Card Body (Figma 1:2899..1:2911 + Explicit PKT Date & Time Manual #1) */}
               <View style={{ padding: 28 }}>
                 {(() => {
-                  const alertInc =
-                    activeIncidents.find((i) => i.incident_code === '#INC-2045') ||
-                    activeIncidents[0] ||
-                    currentIncident;
+                  const alertInc = activeIncidents[0] || currentIncident;
                   return (
                     <>
-                      <Text style={{ color: '#fca5a5', fontSize: 13, fontWeight: '800', letterSpacing: 0.4 }}>
-                        INCIDENT {alertInc?.incident_code || '#INC-2045'} • PANEL ID:{' '}
-                        {alertInc?.panel_uid || 'PNL-PK-8F2A'}
-                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <Text style={{ color: '#fca5a5', fontSize: 13, fontWeight: '800', letterSpacing: 0.4 }}>
+                          INCIDENT {alertInc?.incident_code || '#INC'} • PANEL ID:{' '}
+                          {alertInc?.panel_uid || '—'}
+                        </Text>
+                        <View
+                          style={{
+                            backgroundColor: '#450a0a',
+                            borderWidth: 1,
+                            borderColor: '#f87171',
+                            borderRadius: 8,
+                            paddingVertical: 4,
+                            paddingHorizontal: 10,
+                          }}
+                        >
+                          <Text style={{ color: '#fde047', fontSize: 12.5, fontWeight: '800' }}>
+                            🕒 {alertInc?.raised_pkt || new Date().toLocaleString('en-PK')}
+                          </Text>
+                        </View>
+                      </View>
 
                       <Text style={{ color: '#ffffff', fontSize: 28, fontWeight: '800', marginTop: 6 }}>
-                        {alertInc?.location_name || 'Aslam Residence'}
+                        {alertInc?.location_name || 'Monitored Panel'}
                       </Text>
 
                       <Text style={{ color: '#e2e8f0', fontSize: 15, marginTop: 4 }}>
-                        {alertInc?.full_address || 'House 14-B, Street 4, Block H, DHA Phase 5, Lahore, 54792'}
+                        {alertInc?.full_address || 'Address unavailable'}
                       </Text>
 
-                      {/* Exact Alarm Zone Inner Box (Figma 1:2902..1:2904) */}
+                      {/* Exact Alarm Zone Inner Box */}
                       <View
                         style={{
                           backgroundColor: '#130508',
@@ -2218,17 +2862,16 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                           EXACT ALARM ZONE
                         </Text>
                         <Text style={{ color: '#facc15', fontSize: 20, fontWeight: '800', marginTop: 4 }}>
-                          {alertInc?.primary_floor || 'Ground Floor'} → {alertInc?.primary_room || 'Kitchen'} (Sensor Address{' '}
+                          {alertInc?.primary_floor || '1st Floor'} → {alertInc?.primary_room || 'Sensor'} (Sensor Address{' '}
                           {alertInc?.primary_hex_address || '01'})
                         </Text>
                       </View>
 
                       <Text style={{ color: '#cbd5e1', fontSize: 13, marginTop: 16 }}>
-                        Automated Call, Email & Mobile Critical Push triggered simultaneously at{' '}
-                        {alertInc?.raised_pkt || '11:08:12 PM PKT'}.
+                        Triggered Date &amp; Time: {alertInc?.raised_pkt || 'Just now'} • Push &amp; Email Alerts Dispatched
                       </Text>
 
-                      {/* Bottom 2 Action Buttons Inside Card (Figma 1:2906 & 1:2909) */}
+                      {/* Bottom 2 Action Buttons Inside Card */}
                       <View style={{ flexDirection: 'row', gap: 16, marginTop: 20, flexWrap: 'wrap' }}>
                         <TouchableOpacity
                           style={{
@@ -2242,6 +2885,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                             justifyContent: 'center',
                           }}
                           onPress={() => {
+                            setOverlayMuted(true);
                             if (alertInc?.id) {
                               handleAcknowledgeIncident(alertInc.id);
                               setShowGlobalAlertModal(false);
@@ -2253,7 +2897,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                           }}
                         >
                           <Text style={{ color: '#ffffff', fontSize: 14.5, fontWeight: '800' }}>
-                            OPEN INCIDENT & ACKNOWLEDGE (W-09) →
+                            OPEN INCIDENT &amp; ACKNOWLEDGE →
                           </Text>
                         </TouchableOpacity>
 
@@ -2271,12 +2915,13 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                             justifyContent: 'center',
                           }}
                           onPress={() => {
+                            setOverlayMuted(true);
                             setShowGlobalAlertModal(false);
                             navigateTo('W-08');
                           }}
                         >
                           <Text style={{ color: '#ffffff', fontSize: 14, fontWeight: '700' }}>
-                            View Queue ({activeIncidents.length || 2} Active)
+                            View Queue ({activeIncidents.length} Active)
                           </Text>
                         </TouchableOpacity>
                       </View>
@@ -2476,8 +3121,19 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 small
                 onPress={() => {
                   setShowLogoutConfirm(false);
+                  setShowGlobalAlertModal(false);
+                  setOverlayMuted(true);
+                  saveAdminSession(null);
+                  setAdminUser(null);
                   setAdminLoggedIn(false);
+                  setNavHistory(['W-01']);
                   setScreenId('W-01');
+                  setLoginPassword('');
+                  try {
+                    if (typeof window !== 'undefined' && window.history && window.history.replaceState) {
+                      window.history.replaceState({ screenId: 'W-01' }, '', '#W-01');
+                    }
+                  } catch {}
                   showToast('Logged out of Admin Monitoring Console.');
                 }}
               />
@@ -2971,20 +3627,93 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderDefault,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+    overflow: 'visible',
   },
   bellBadge: {
     position: 'absolute',
-    top: -4,
-    right: -4,
+    top: -6,
+    right: -6,
+    minWidth: 18,
+    height: 18,
     backgroundColor: COLORS.dangerBright,
-    borderRadius: 10,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: COLORS.bgPrimary,
+    zIndex: 10,
   },
   bellBadgeText: {
     color: '#ffffff',
     fontSize: 9.5,
     fontWeight: '800',
+  },
+  backNavBtn: {
+    backgroundColor: COLORS.bgCard,
+    borderWidth: 1,
+    borderColor: COLORS.borderDefault,
+    borderRadius: 9,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+  },
+  backNavBtnText: {
+    color: COLORS.accentCyan,
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  searchBoxWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.bgInput,
+    borderWidth: 1,
+    borderColor: COLORS.borderDefault,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    minWidth: 260,
+  },
+  searchInputInner: {
+    flex: 1,
+    color: '#ffffff',
+    fontSize: 12.5,
+    paddingVertical: 8,
+  },
+  searchClearBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: COLORS.bgCardElevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 6,
+  },
+  searchClearText: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  deleteIconBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: COLORS.dangerCardBg,
+    borderWidth: 1,
+    borderColor: COLORS.dangerBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  settingToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    backgroundColor: COLORS.bgPrimary,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
   },
   profilePill: {
     flexDirection: 'row',

@@ -239,14 +239,30 @@ export function AppProvider({ children }) {
     await saveSessionToDisk(uid, pid);
   }, []);
 
-  const logoutSession = useCallback(async () => {
+  const logoutSession = useCallback(async (pushToken = '') => {
+    const uidToClear = currentUserId;
+    if (uidToClear || pushToken) {
+      try {
+        await fetchWithTimeout(
+          `${apiBase}/user/push-token/remove`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userId: uidToClear, pushToken }),
+          },
+          4000
+        );
+      } catch {
+        // Best-effort server token cleanup even if offline
+      }
+    }
     setCurrentUserId(null);
     setSelectedPanelIdState(null);
     setMobileData(null);
     await clearSessionFromDisk();
-  }, []);
+  }, [apiBase, currentUserId]);
 
-  // Restore forever-login session on Mobile boot (with 4s timeout so Splash never hangs; never logs out unless explicitly deleted)
+  // Restore forever-login session on Mobile boot (10s timeout for slower 4G mobile data)
   useEffect(() => {
     if (Platform.OS === 'web') return;
     let mounted = true;
@@ -260,7 +276,7 @@ export function AppProvider({ children }) {
           const res = await fetchWithTimeout(
             `${apiBase}/mobile/bootstrap?userId=${saved.userId}${saved.panelId ? `&panelId=${saved.panelId}` : ''}`,
             {},
-            4000
+            10000
           );
           if (res.ok) {
             const mJson = await res.json();
@@ -281,9 +297,8 @@ export function AppProvider({ children }) {
           }
         }
       } else {
-        // Quick reachability check on boot
         try {
-          const hRes = await fetchWithTimeout(`${apiBase}/health`, {}, 3500);
+          const hRes = await fetchWithTimeout(`${apiBase}/health`, {}, 6000);
           if (mounted) setServerConnected(hRes.ok);
         } catch {
           if (mounted) setServerConnected(false);
@@ -333,26 +348,31 @@ export function AppProvider({ children }) {
         }
         setServerConnected(true);
       } else {
-        // Mobile App only fetches lightweight health/mobile bootstrap (never blocks on adminData)
+        // Mobile App only fetches lightweight health/mobile bootstrap (9s timeout for 4G mobile data)
         if (uid) {
           const mobRes = await fetchWithTimeout(
             `${apiBase}/mobile/bootstrap?userId=${uid}${pid ? `&panelId=${pid}` : ''}`,
             {},
-            4500
+            9000
           );
           if (mobRes.ok) {
             const mJson = await mobRes.json();
             setMobileData(mJson);
+            setServerConnected(true);
+            return mJson;
           }
-          setServerConnected(mobRes.ok);
+          setServerConnected(false);
+          return null;
         } else {
-          const hRes = await fetchWithTimeout(`${apiBase}/health`, {}, 4000);
+          const hRes = await fetchWithTimeout(`${apiBase}/health`, {}, 6000);
           setMobileData(null);
           setServerConnected(hRes.ok);
+          return null;
         }
       }
     } catch {
       setServerConnected(false);
+      return null;
     } finally {
       isFetchingRef.current = false;
     }

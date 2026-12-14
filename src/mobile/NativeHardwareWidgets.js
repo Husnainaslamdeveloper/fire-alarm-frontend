@@ -150,12 +150,27 @@ export async function ensureSystemNotificationChannels() {
       });
     }
     if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('fire-alerts-v2', {
+        name: 'Emergency Fire Alarms (Siren)',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 700, 200, 700, 200, 700, 200, 700],
+        lightColor: '#DC2626',
+        sound: 'siren.wav',
+        enableVibrate: true,
+        bypassDnd: true,
+        audioAttributes: {
+          usage: Notifications.AndroidAudioUsage?.ALARM ?? 4,
+          contentType: Notifications.AndroidAudioContentType?.SONIFICATION ?? 4,
+          flags: { enforceAudibility: true, requestHardwareAudioVideoSynchronization: false },
+        },
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      });
       await Notifications.setNotificationChannelAsync('fire-alerts', {
         name: 'Emergency Fire Alarms',
         importance: Notifications.AndroidImportance.MAX,
         vibrationPattern: [0, 500, 200, 500, 200, 500],
         lightColor: '#DC2626',
-        sound: 'default',
+        sound: 'siren.wav',
         enableVibrate: true,
         bypassDnd: true,
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
@@ -191,19 +206,20 @@ export async function registerForPushNotificationsAsync() {
 }
 
 // Fire an immediate Android/iOS system-tray notification (heads-up banner + lock screen + sound + vibration)
-export async function showLocalSystemNotification({ title, body, channelId = 'fire-alerts', data = {} }) {
+export async function showLocalSystemNotification({ title, body, channelId = 'fire-alerts-v2', data = {} }) {
   if (Platform.OS === 'web') return false;
   try {
     await ensureSystemNotificationChannels();
     const Notifications = require('expo-notifications');
+    const isFire = String(channelId || '').includes('fire-alerts');
     await Notifications.scheduleNotificationAsync({
       content: {
         title: title || 'Alert Shepherd',
         body: body || '',
-        sound: true,
+        sound: isFire ? 'siren.wav' : true,
         priority: Notifications.AndroidNotificationPriority.MAX,
         data,
-        ...(Platform.OS === 'android' ? { channelId } : {}),
+        ...(Platform.OS === 'android' ? { channelId: isFire ? 'fire-alerts-v2' : channelId } : {}),
       },
       trigger: null,
     });
