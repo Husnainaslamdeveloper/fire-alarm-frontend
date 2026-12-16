@@ -23,6 +23,7 @@ import {
   BackHandler,
   Switch,
   Linking,
+  RefreshControl,
   useWindowDimensions,
 } from 'react-native';
 import { AS_COLORS as C } from '../theme/tokens';
@@ -388,10 +389,13 @@ function validatePasswordClient(pass) {
 }
 
 function normalizePkPhoneClient(phone) {
-  let digits = String(phone || '').replace(/[\s\-()]/g, '');
-  if (digits.startsWith('0092')) digits = '+92' + digits.slice(4);
-  else if (digits.startsWith('92') && digits.length === 12) digits = '+' + digits;
-  else if (digits.startsWith('03') && digits.length === 11) digits = '+92' + digits.slice(1);
+  let digits = String(phone || '').trim().replace(/[\s\-().]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00') && digits.length >= 12) return '+' + digits.slice(2);
+  if (digits.startsWith('+')) return digits;
+  if (digits.startsWith('92') && digits.length === 12) return '+' + digits;
+  if (digits.startsWith('03') && digits.length === 11) return '+92' + digits.slice(1);
+  if (digits.startsWith('3') && digits.length === 10) return '+92' + digits;
   return digits;
 }
 
@@ -399,11 +403,15 @@ function validatePkPhoneClient(phone, required = true) {
   const raw = String(phone || '').trim();
   if (!raw) return required ? 'Phone number is required.' : null;
   if (hasEmojiClient(raw) || /[A-Za-z]/.test(raw)) {
-    return 'Phone number can only contain digits (e.g. +92 300 1234567).';
+    return 'Phone number must contain digits only (with optional + country code).';
   }
   const norm = normalizePkPhoneClient(raw);
-  if (!/^\+923\d{9}$/.test(norm)) {
-    return 'Enter a valid Pakistani mobile number (e.g. +92 300 1234567 or 03001234567).';
+  const digitsOnly = norm.replace(/^\+/, '');
+  if (!/^\+?\d{10,15}$/.test(norm) || /^0+$/.test(digitsOnly)) {
+    return 'Enter a valid phone number with country code (10–15 digits, e.g. +92 300 1234567 or +1 415 5552671).';
+  }
+  if (norm.startsWith('+92') && !/^\+923\d{9}$/.test(norm)) {
+    return 'Pakistan (+92) numbers must have 10 digits after +92 (e.g. +92 300 1234567).';
   }
   return null;
 }
@@ -705,11 +713,19 @@ export default function MobileUserApp() {
     setVerifyOtpDigits(['', '', '', '', '', '']);
   };
 
-  // Track currentUserId in a ref for OS notification tap security guard (UA-101)
+  // Track currentUserId & sessionReady in refs for OS notification tap security guard without Login flash (UA-074 / UA-101)
   const currentUserIdRef = useRef(currentUserId);
+  const sessionReadyRef = useRef(sessionReady);
+  const pendingNotifTapRef = useRef(null);
+  const [notifTab, setNotifTab] = useState('unread'); // 'unread' | 'read'
+  const [refreshing, setRefreshing] = useState(false);
+
   useEffect(() => {
     currentUserIdRef.current = currentUserId;
   }, [currentUserId]);
+  useEffect(() => {
+    sessionReadyRef.current = sessionReady;
+  }, [sessionReady]);
 
   // Permissions state (Permanent once granted until user explicitly turns OFF in app or OS settings)
   const [perms, setPerms] = useState({
@@ -948,33 +964,43 @@ export default function MobileUserApp() {
     };
   }, [currentUserId, perms.notifications, apiBase]);
 
+  // Helper to apply an OS notification tap strictly AFTER sessionReady is resolved (zero Login screen flash — UA-074 #3)
+  const applyNotificationTapData = (data) => {
+    if (!data) return;
+    if (!currentUserIdRef.current) {
+      setScreenId('FD-03');
+      return;
+    }
+    if (data.panelId) {
+      setSelectedPanelId(Number(data.panelId));
+    }
+    if (data.detectedPanelUid) {
+      setManualPanelId(String(data.detectedPanelUid).toUpperCase());
+      setPanelNameInput((prev) => prev || 'My Home');
+      setPanelStreetInput((prev) => prev || user?.street_address || '');
+      setPanelCityInput((prev) => prev || user?.city || 'Lahore');
+    }
+    if (data.sensorId) {
+      setNewlyPairedSensorId(Number(data.sensorId));
+      setSetupDeviceType('smoke');
+      setSetupFloorName(floors[0]?.floor_name || '1st Floor');
+      setSetupDeviceName('');
+    }
+    if (data.targetScreen) {
+      setScreenId(data.targetScreen);
+    }
+  };
+
   // Handle tapping a native Android/iOS system notification from lock screen or notification shade
   useEffect(() => {
     const sub = addNotificationTapListener((data) => {
       if (!data) return;
-      // Strict security guard: NEVER navigate into app if user is logged out (UA-101)
-      if (!currentUserIdRef.current) {
-        setScreenId('FD-03');
+      // If session is still hydrating on cold launch, queue tap and stay on Splash (never flash FD-03 Login!)
+      if (!sessionReadyRef.current) {
+        pendingNotifTapRef.current = data;
         return;
       }
-      if (data.panelId) {
-        setSelectedPanelId(Number(data.panelId));
-      }
-      if (data.detectedPanelUid) {
-        setManualPanelId(String(data.detectedPanelUid).toUpperCase());
-        setPanelNameInput((prev) => prev || 'My Home');
-        setPanelStreetInput((prev) => prev || user?.street_address || '');
-        setPanelCityInput((prev) => prev || user?.city || 'Lahore');
-      }
-      if (data.sensorId) {
-        setNewlyPairedSensorId(Number(data.sensorId));
-        setSetupDeviceType('smoke');
-        setSetupFloorName(floors[0]?.floor_name || '1st Floor');
-        setSetupDeviceName('');
-      }
-      if (data.targetScreen) {
-        setScreenId(data.targetScreen);
-      }
+      applyNotificationTapData(data);
     });
     return () => {
       if (sub && typeof sub.remove === 'function') sub.remove();
@@ -1168,12 +1194,19 @@ export default function MobileUserApp() {
     }
   }, [screenId, currentUserId, activePanel?.id, activePanel?.status, activePanel?.is_online, currentDeviceRole]);
 
-  // Splash Screen (FD-01) auto-route logic (US-01):
-  // • Offline -> FD-02
-  // • Forever-logged-in session exists -> Direct Home (FD-15 Paired Panels or FD-08 Empty Home)
-  // • Not logged in -> FD-03 Login (from where user can log in or tap Create Account -> FD-06)
+  // Splash Screen (FD-01) auto-route logic (US-01 + cold-launch notification tap without Login flash — UA-074)
   useEffect(() => {
     if (screenId !== 'FD-01' || !sessionReady) return;
+    if (pendingNotifTapRef.current) {
+      const queuedTap = pendingNotifTapRef.current;
+      pendingNotifTapRef.current = null;
+      if (currentUserId) {
+        applyNotificationTapData(queuedTap);
+      } else {
+        setScreenId('FD-03');
+      }
+      return;
+    }
     const t = setTimeout(() => {
       if (!serverConnected) {
         setScreenId('FD-02');
@@ -2443,6 +2476,23 @@ export default function MobileUserApp() {
       <ScrollView
         style={{ flex: 1 }}
         scrollEnabled={!mapDragging}
+        refreshControl={
+          currentUserId && !['FD-01', 'FD-10', 'FD-29'].includes(screenId) ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={async () => {
+                setRefreshing(true);
+                try {
+                  await refreshData();
+                } finally {
+                  setRefreshing(false);
+                }
+              }}
+              colors={[C.blue]}
+              tintColor={C.blue}
+            />
+          ) : undefined
+        }
         contentContainerStyle={[
           styles.scrollContent,
           {
@@ -3594,6 +3644,7 @@ export default function MobileUserApp() {
               <ASField
                 label="Panel Name"
                 required
+                maxLength={50}
                 value={panelNameInput}
                 onChangeText={setPanelNameInput}
                 placeholder="e.g. My Home"
@@ -3603,6 +3654,7 @@ export default function MobileUserApp() {
               <ASField
                 label="Manual Address / House / Landmark"
                 optional
+                maxLength={120}
                 value={panelManualAddrInput}
                 onChangeText={setPanelManualAddrInput}
                 placeholder="e.g. House 12-B, Near Park (kept when map pin moves)"
@@ -3612,6 +3664,7 @@ export default function MobileUserApp() {
               <ASField
                 label="Street Address (Map Pin)"
                 required
+                maxLength={120}
                 value={panelStreetInput}
                 onChangeText={setPanelStreetInput}
                 placeholder="e.g. Street 5, DHA Phase 6"
@@ -3621,6 +3674,7 @@ export default function MobileUserApp() {
               <ASField
                 label="City"
                 required
+                maxLength={40}
                 value={panelCityInput}
                 onChangeText={setPanelCityInput}
                 placeholder="e.g. Lahore"
@@ -3953,6 +4007,7 @@ export default function MobileUserApp() {
                 <ASField
                   label="Panel Name"
                   required
+                  maxLength={50}
                   value={panelNameInput}
                   onChangeText={setPanelNameInput}
                   error={Boolean(panelNameInput.trim() && hasEmojiClient(panelNameInput))}
@@ -3961,6 +4016,7 @@ export default function MobileUserApp() {
                 <ASField
                   label="Manual Address / House / Landmark"
                   optional
+                  maxLength={120}
                   value={panelManualAddrInput}
                   onChangeText={setPanelManualAddrInput}
                   placeholder="Optional custom address (preserved when map pin moves)"
@@ -3970,6 +4026,7 @@ export default function MobileUserApp() {
                 <ASField
                   label="Street Address (Map Pin)"
                   required
+                  maxLength={120}
                   value={panelStreetInput}
                   onChangeText={setPanelStreetInput}
                   error={Boolean(panelStreetInput.trim() && hasEmojiClient(panelStreetInput))}
@@ -3978,6 +4035,7 @@ export default function MobileUserApp() {
                 <ASField
                   label="City"
                   required
+                  maxLength={40}
                   value={panelCityInput}
                   onChangeText={setPanelCityInput}
                   error={Boolean(panelCityInput.trim() && hasEmojiClient(panelCityInput))}
@@ -4421,6 +4479,7 @@ export default function MobileUserApp() {
               <ASField
                 label="Assign Floor / Apartment"
                 required
+                maxLength={40}
                 value={setupFloorName}
                 onChangeText={setSetupFloorName}
                 placeholder="e.g. 1st Floor or Basement"
@@ -4441,6 +4500,7 @@ export default function MobileUserApp() {
                 <TextInput
                   value={customFloorInput}
                   onChangeText={setCustomFloorInput}
+                  maxLength={40}
                   placeholder="+ Custom Floor (e.g. Mezzanine)"
                   placeholderTextColor={C.muted}
                   style={{
@@ -4474,6 +4534,7 @@ export default function MobileUserApp() {
               <ASField
                 label="Device Name (Room / Area)"
                 required
+                maxLength={50}
                 value={setupDeviceName}
                 onChangeText={setSetupDeviceName}
                 placeholder="e.g. Kitchen Sensor"
@@ -4634,6 +4695,7 @@ export default function MobileUserApp() {
               <ASField
                 label="Device Name (Room / Area)"
                 required
+                maxLength={50}
                 value={editDeviceName}
                 onChangeText={setEditDeviceName}
                 error={Boolean(editDeviceName.trim() && hasEmojiClient(editDeviceName))}
@@ -4644,6 +4706,7 @@ export default function MobileUserApp() {
               <ASField
                 label="Assigned Floor"
                 required
+                maxLength={40}
                 value={editFloorName}
                 onChangeText={setEditFloorName}
                 placeholder="e.g. 1st Floor or Custom Floor"
@@ -4758,7 +4821,12 @@ export default function MobileUserApp() {
           {screenId === 'FD-27' && (
             <View style={[styles.betweenScreenFull, { minHeight: safeMinHeight }]}>
               <View>
-                {renderTopBar('Test System', () => setScreenId('FD-19'))}
+                {renderTopBar('Test System', () => {
+                  if (activePanel?.id) {
+                    apiRequest(`/panels/${activePanel.id}/exit-test-mode`, 'POST', {}).catch(() => {});
+                  }
+                  setScreenId('FD-19');
+                })}
                 <View style={{ alignItems: 'center', marginVertical: 14 }}>
                   <View
                     style={{
@@ -4877,7 +4945,12 @@ export default function MobileUserApp() {
                 label="Stop Test"
                 tone="outline"
                 height={50}
-                onPress={() => setScreenId('FD-19')}
+                onPress={() => {
+                  if (activePanel?.id) {
+                    apiRequest(`/panels/${activePanel.id}/exit-test-mode`, 'POST', {}).catch(() => {});
+                  }
+                  setScreenId('FD-19');
+                }}
               />
             </View>
           )}
@@ -4930,7 +5003,12 @@ export default function MobileUserApp() {
               <ASButton
                 label="Done"
                 tone="blue"
-                onPress={() => setScreenId('FD-19')}
+                onPress={() => {
+                  if (activePanel?.id) {
+                    apiRequest(`/panels/${activePanel.id}/exit-test-mode`, 'POST', {}).catch(() => {});
+                  }
+                  setScreenId('FD-19');
+                }}
               />
             </View>
           )}
@@ -5099,9 +5177,13 @@ export default function MobileUserApp() {
           {screenId === 'FD-31' && renderFloorWisePanelView({ lowBatt: true })}
 
           {/* ================================================================
-              FD-32: LIVE NOTIFICATION CENTER (Read / Unread / Mark All Read / Delete)
+              FD-32: LIVE NOTIFICATION CENTER (Separate Unread / Read Tabs — No Delete)
              ================================================================ */}
-          {screenId === 'FD-32' && (
+          {screenId === 'FD-32' && (() => {
+            const unreadList = notifications.filter((n) => !n.is_read);
+            const readList = notifications.filter((n) => Boolean(n.is_read));
+            const displayedList = notifTab === 'read' ? readList : unreadList;
+            return (
             <View>
               {renderTopBar(
                 `Notifications${unreadNotificationCount > 0 ? ` (${unreadNotificationCount})` : ''}`,
@@ -5124,7 +5206,68 @@ export default function MobileUserApp() {
                 true
               )}
 
-              {/* Action Bar: Unread Counter + Mark All as Read */}
+              {/* Separate Unread & Read Tab Switcher (UA-091 / UA-092) */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  backgroundColor: 'rgba(15,23,42,0.75)',
+                  borderRadius: 14,
+                  borderWidth: 1.2,
+                  borderColor: '#334155',
+                  padding: 4,
+                  gap: 6,
+                  marginBottom: 14,
+                }}
+              >
+                <TouchableOpacity
+                  onPress={() => setNotifTab('unread')}
+                  style={{
+                    flex: 1,
+                    height: 40,
+                    borderRadius: 10,
+                    backgroundColor: notifTab === 'unread' ? C.blue : 'transparent',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexDirection: 'row',
+                    gap: 6,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: '900',
+                      color: notifTab === 'unread' ? C.white : '#94A3B8',
+                    }}
+                  >
+                    Unread ({unreadList.length})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setNotifTab('read')}
+                  style={{
+                    flex: 1,
+                    height: 40,
+                    borderRadius: 10,
+                    backgroundColor: notifTab === 'read' ? C.blue : 'transparent',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexDirection: 'row',
+                    gap: 6,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: '900',
+                      color: notifTab === 'read' ? C.white : '#94A3B8',
+                    }}
+                  >
+                    Read ({readList.length})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Action Bar: Tab Counter + Mark All Read (Unread tab only) */}
               <View
                 style={{
                   flexDirection: 'row',
@@ -5135,36 +5278,40 @@ export default function MobileUserApp() {
                 }}
               >
                 <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#93C5FD' }}>
-                  {unreadNotificationCount > 0
-                    ? `${unreadNotificationCount} unread notification${unreadNotificationCount === 1 ? '' : 's'}`
-                    : 'All caught up'}
+                  {notifTab === 'unread'
+                    ? unreadList.length > 0
+                      ? `${unreadList.length} unread notification${unreadList.length === 1 ? '' : 's'}`
+                      : 'All caught up'
+                    : `${readList.length} read notification${readList.length === 1 ? '' : 's'}`}
                 </Text>
-                <TouchableOpacity
-                  disabled={unreadNotificationCount === 0}
-                  onPress={async () => {
-                    try {
-                      await apiRequest('/notifications/mark-all-read', 'POST', {
-                        userId: currentUserId,
-                      });
-                      showToast('All notifications marked as read');
-                      refreshData();
-                    } catch {}
-                  }}
-                  style={{
-                    paddingHorizontal: 12,
-                    paddingVertical: 7,
-                    borderRadius: 10,
-                    backgroundColor: unreadNotificationCount > 0 ? C.blue : '#334155',
-                    opacity: unreadNotificationCount > 0 ? 1 : 0.45,
-                  }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: C.white }}>
-                    ✓ Mark All Read
-                  </Text>
-                </TouchableOpacity>
+                {notifTab === 'unread' && (
+                  <TouchableOpacity
+                    disabled={unreadList.length === 0}
+                    onPress={async () => {
+                      try {
+                        await apiRequest('/notifications/mark-all-read', 'POST', {
+                          userId: currentUserId,
+                        });
+                        showToast('All notifications marked as read');
+                        refreshData();
+                      } catch {}
+                    }}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 10,
+                      backgroundColor: unreadList.length > 0 ? C.blue : '#334155',
+                      opacity: unreadList.length > 0 ? 1 : 0.45,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: C.white }}>
+                      ✓ Mark All Read
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
 
-              {notifications.length === 0 ? (
+              {displayedList.length === 0 ? (
                 <View
                   style={{
                     borderRadius: 18,
@@ -5175,16 +5322,18 @@ export default function MobileUserApp() {
                     alignItems: 'center',
                   }}
                 >
-                  <Text style={{ fontSize: 30, marginBottom: 8 }}>🔔</Text>
+                  <Text style={{ fontSize: 30, marginBottom: 8 }}>{notifTab === 'unread' ? '✅' : '📭'}</Text>
                   <Text style={{ fontSize: 15.5, fontWeight: '800', color: C.white }}>
-                    No Notifications Yet
+                    {notifTab === 'unread' ? 'No Unread Notifications' : 'No Read Notifications Yet'}
                   </Text>
                   <Text style={{ fontSize: 12.5, fontWeight: '600', color: '#CBD5E1', marginTop: 4, textAlign: 'center' }}>
-                    Fire alarms, panel online/offline alerts, low battery warnings, and sensor updates appear here.
+                    {notifTab === 'unread'
+                      ? 'You are all caught up! New fire alarms, panel alerts, and sensor updates will appear here.'
+                      : 'Notifications you have opened or marked as read will appear here for reference.'}
                   </Text>
                 </View>
               ) : (
-                notifications.map((n) => {
+                displayedList.map((n) => {
                   const isRead = Boolean(n.is_read);
                   const toneCol =
                     n.severity === 'critical' || n.severity === 'danger'
@@ -5216,7 +5365,7 @@ export default function MobileUserApp() {
                       }}
                       style={{
                         borderRadius: 18,
-                        backgroundColor: isRead ? 'rgba(255,255,255,0.82)' : C.white,
+                        backgroundColor: isRead ? 'rgba(255,255,255,0.88)' : C.white,
                         borderWidth: isRead ? 1 : 2.2,
                         borderColor: isRead ? 'rgba(255,255,255,0.2)' : toneCol,
                         padding: 14,
@@ -5248,25 +5397,9 @@ export default function MobileUserApp() {
                             {isRead ? 'READ' : 'UNREAD'}
                           </Text>
                         </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                          <Text style={{ fontSize: 10.5, fontWeight: '700', color: C.muted }}>
-                            {n.created_pkt || ''}
-                          </Text>
-                          <TouchableOpacity
-                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                            onPress={async () => {
-                              try {
-                                await apiRequest(`/notifications/${n.id}`, 'DELETE', {
-                                  userId: currentUserId,
-                                });
-                                showToast('Notification deleted');
-                                refreshData();
-                              } catch {}
-                            }}
-                          >
-                            <Text style={{ fontSize: 13, fontWeight: '900', color: C.muted }}>✕</Text>
-                          </TouchableOpacity>
-                        </View>
+                        <Text style={{ fontSize: 10.5, fontWeight: '700', color: C.muted }}>
+                          {n.created_pkt || ''}
+                        </Text>
                       </View>
                       <Text style={{ fontSize: 14.5, fontWeight: isRead ? '700' : '900', color: isRead ? C.sub : toneCol }}>
                         {n.title}
@@ -5279,7 +5412,8 @@ export default function MobileUserApp() {
                 })
               )}
             </View>
-          )}
+            );
+          })()}
 
           {/* ================================================================
               FD-33: HISTORY (Real SQL History Events, No Sensor Offline) (US-32)

@@ -268,17 +268,44 @@
       window.process = window.process || { env: {} };
 
       const ActivityIndicator = () => React.createElement('span', null, '...');
+      const RefreshControl = () => null;
       const KeyboardAvoidingView = View;
       const AppState = {
         currentState: 'active',
         addEventListener: () => ({ remove: () => {} }),
       };
-      const Switch = ({ value, onValueChange }) =>
-        React.createElement('input', {
-          type: 'checkbox',
-          checked: !!value,
-          onChange: (e) => onValueChange && onValueChange(e.target.checked),
-        });
+      const Switch = ({ value, onValueChange, disabled, trackColor }) =>
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            disabled: !!disabled,
+            onClick: () => !disabled && onValueChange && onValueChange(!value),
+            style: {
+              width: '48px',
+              height: '26px',
+              borderRadius: '999px',
+              border: 'none',
+              padding: '3px',
+              cursor: disabled ? 'not-allowed' : 'pointer',
+              opacity: disabled ? 0.5 : 1,
+              backgroundColor: value ? (trackColor && trackColor.true) || '#2563eb' : (trackColor && trackColor.false) || '#334155',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: value ? 'flex-end' : 'flex-start',
+              transition: 'background-color 0.15s ease',
+            },
+          },
+          React.createElement('span', {
+            style: {
+              width: '20px',
+              height: '20px',
+              borderRadius: '50%',
+              backgroundColor: '#ffffff',
+              display: 'block',
+            },
+          })
+        );
       const Linking = {
         openURL: (url) => window.open(url, '_blank'),
         openSettings: () => {},
@@ -295,6 +322,7 @@
         Modal,
         StatusBar,
         ActivityIndicator,
+        RefreshControl,
         KeyboardAvoidingView,
         AppState,
         Switch,
@@ -365,7 +393,7 @@
         }
 
         for (const f of files) {
-          const res = await fetch(f.path);
+          const res = await fetch(f.path + '?v=20261217');
           if (!res.ok) throw new Error('Failed to fetch ' + f.path + ' (' + res.status + ')');
           const code = await res.text();
           // Use classic React runtime + transform-modules-commonjs

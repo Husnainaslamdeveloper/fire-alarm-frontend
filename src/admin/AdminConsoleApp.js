@@ -204,12 +204,18 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
   const [closeReason, setCloseReason] = useState('');
   const [closeNotes, setCloseNotes] = useState('');
 
-  // W-18 Add Operator form (Password required, NO 8-hour shift — AD-064)
+  // W-17 Notification Center tab ('unread' | 'read') — AD-034/035/062
+  const [adminNotifTab, setAdminNotifTab] = useState('unread');
+
+  // W-18 Add / Edit / Delete Operator states (Password required, NO 8-hour shift — AD-064)
   const [opName, setOpName] = useState('');
   const [opEmail, setOpEmail] = useState('');
   const [opPassword, setOpPassword] = useState('');
   const [showOpPassword, setShowOpPassword] = useState(false);
   const [opRole, setOpRole] = useState('operator');
+  const [editingOperator, setEditingOperator] = useState(null);
+  const [showEditOpPassword, setShowEditOpPassword] = useState(false);
+  const [deletingOperator, setDeletingOperator] = useState(null);
 
   // W-19 Settings form
   const [settingsAdminName, setSettingsAdminName] = useState(initialSession?.full_name || 'Husnain (Admin)');
@@ -305,16 +311,27 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
     }
   }, [adminLoggedIn, activeIncidents, fireSoundEnabled]);
 
-  // Repeat browser alarm siren every 2.5s while W-07 Global Overlay is open and unmuted (AD-015 / AD-052)
+  // Repeat browser alarm siren continuously while W-07 Global Overlay is open and unmuted (AD-015 / AD-052)
   useEffect(() => {
     if (!adminLoggedIn || !showGlobalAlertModal || !fireSoundEnabled || overlayMuted) return;
     const activeUnsilenced = activeIncidents.some((inc) => !inc.siren_silenced && inc.status !== 'Closed');
     if (!activeUnsilenced) return;
     const iv = setInterval(() => {
       playEmergencyTone('fire');
-    }, 2500);
+    }, 1800);
     return () => clearInterval(iv);
   }, [adminLoggedIn, showGlobalAlertModal, fireSoundEnabled, overlayMuted, activeIncidents]);
+
+  // Play non-fire chime only when enabled and a new offline panel fault appears (AD-052)
+  const prevOfflineCountRef = useRef(null);
+  useEffect(() => {
+    if (!adminLoggedIn) return;
+    const curCount = offlinePanels.length;
+    if (prevOfflineCountRef.current !== null && curCount > prevOfflineCountRef.current && nonFireSound) {
+      playEmergencyTone('non_fire');
+    }
+    prevOfflineCountRef.current = curCount;
+  }, [adminLoggedIn, offlinePanels.length, nonFireSound]);
 
   // Browser Back/Forward History Sync (AD-010, AD-014, AD-042, AD-066)
   useEffect(() => {
@@ -2252,36 +2269,66 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
             )}
 
             {/* ==============================================================
-                W-17: ADMIN NOTIFICATIONS CENTER (US-ADM-21)
+                W-17: ADMIN NOTIFICATIONS CENTER (Separate Unread / Read Tabs — No Delete)
                ============================================================== */}
-            {screenId === 'W-17' && (
+            {screenId === 'W-17' && (() => {
+              const unreadAdminList = notifications.filter((n) => !n.is_read);
+              const readAdminList = notifications.filter((n) => Boolean(n.is_read));
+              const displayedAdminNotifs = adminNotifTab === 'read' ? readAdminList : unreadAdminList;
+              return (
               <View style={styles.surfaceCard}>
                 <View style={styles.sectionHeaderRow}>
                   <Text style={styles.sectionTitle}>
-                    ADMIN NOTIFICATIONS CENTER ({kpis.unread_notifications} UNREAD)
+                    ADMIN NOTIFICATIONS CENTER ({unreadAdminList.length} UNREAD)
                   </Text>
-                  <ActionButton
-                    title="✓ Mark All as Read"
-                    variant="secondary"
-                    small
-                    disabled={kpis.unread_notifications === 0}
-                    onPress={async () => {
-                      await apiRequest('/admin/notifications/mark-all-read', 'POST', {});
-                      showToast('All admin notifications marked as read.');
-                      refreshData();
-                    }}
-                  />
+                  {adminNotifTab === 'unread' && (
+                    <ActionButton
+                      title="✓ Mark All as Read"
+                      variant="secondary"
+                      small
+                      disabled={unreadAdminList.length === 0}
+                      onPress={async () => {
+                        await apiRequest('/admin/notifications/mark-all-read', 'POST', {});
+                        showToast('All admin notifications marked as read.');
+                        refreshData();
+                      }}
+                    />
+                  )}
                 </View>
 
-                {notifications.length === 0 ? (
+                {/* Separate Unread & Read Tabs (AD-034 / AD-035 / AD-062) */}
+                <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
+                  <TouchableOpacity
+                    style={[styles.tabPill, adminNotifTab === 'unread' && styles.tabPillActive]}
+                    onPress={() => setAdminNotifTab('unread')}
+                  >
+                    <Text style={[styles.tabPillText, adminNotifTab === 'unread' && styles.tabPillTextActive]}>
+                      Unread ({unreadAdminList.length})
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.tabPill, adminNotifTab === 'read' && styles.tabPillActive]}
+                    onPress={() => setAdminNotifTab('read')}
+                  >
+                    <Text style={[styles.tabPillText, adminNotifTab === 'read' && styles.tabPillTextActive]}>
+                      Read ({readAdminList.length})
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {displayedAdminNotifs.length === 0 ? (
                   <View style={styles.emptyBox}>
-                    <Text style={styles.emptyBoxTitle}>No Notifications Yet</Text>
+                    <Text style={styles.emptyBoxTitle}>
+                      {adminNotifTab === 'unread' ? 'No Unread Notifications' : 'No Read Notifications Yet'}
+                    </Text>
                     <Text style={styles.emptyBoxSub}>
-                      Fire alarms, panel status alerts, and sensor events will appear here.
+                      {adminNotifTab === 'unread'
+                        ? 'All caught up! New fire alarms, panel status alerts, and sensor events will appear here.'
+                        : 'Notifications that have been opened or marked as read will appear here permanently.'}
                     </Text>
                   </View>
                 ) : (
-                  notifications.map((n) => (
+                  displayedAdminNotifs.map((n) => (
                     <TouchableOpacity
                       key={n.id}
                       style={[
@@ -2317,25 +2364,13 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                       </View>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                         <Text style={styles.linkText}>Open →</Text>
-                        <TouchableOpacity
-                          style={styles.deleteIconBtn}
-                          onPress={async (e) => {
-                            if (e && e.stopPropagation) e.stopPropagation();
-                            try {
-                              await apiRequest(`/admin/notifications/${n.id}`, 'DELETE', {});
-                              showToast('Notification deleted.');
-                              refreshData();
-                            } catch {}
-                          }}
-                        >
-                          <Text style={{ color: COLORS.dangerSoftText, fontSize: 12, fontWeight: '800' }}>✕</Text>
-                        </TouchableOpacity>
                       </View>
                     </TouchableOpacity>
                   ))
                 )}
               </View>
-            )}
+              );
+            })()}
 
             {/* ==============================================================
                 W-18: OPERATORS & ROLE ACCESS MANAGEMENT (Admin Only — AD-005/039/064)
@@ -2374,20 +2409,42 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                           <Text style={styles.rowSubText}>{op.email}</Text>
                         </View>
                         {op.id !== 1 && op.id !== adminUser?.id && (
-                          <ActionButton
-                            title={op.account_status === 'Active' ? 'Deactivate' : 'Reactivate'}
-                            variant={op.account_status === 'Active' ? 'danger' : 'safe'}
-                            small
-                            onPress={async () => {
-                              try {
-                                await apiRequest(`/admin/operators/${op.id}/toggle`, 'POST', {
-                                  actorUserId: adminUser?.id || 1,
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <ActionButton
+                              title="Edit"
+                              variant="secondary"
+                              small
+                              onPress={() => {
+                                setShowEditOpPassword(false);
+                                setEditingOperator({
+                                  id: op.id,
+                                  fullName: op.full_name || '',
+                                  email: op.email || '',
+                                  password: '',
                                 });
-                                showToast(`Updated operator ${op.full_name} status.`);
-                                refreshData();
-                              } catch {}
-                            }}
-                          />
+                              }}
+                            />
+                            <ActionButton
+                              title={op.account_status === 'Active' ? 'Deactivate' : 'Reactivate'}
+                              variant={op.account_status === 'Active' ? 'secondary' : 'safe'}
+                              small
+                              onPress={async () => {
+                                try {
+                                  await apiRequest(`/admin/operators/${op.id}/toggle`, 'POST', {
+                                    actorUserId: adminUser?.id || 1,
+                                  });
+                                  showToast(`Updated operator ${op.full_name} status.`);
+                                  refreshData();
+                                } catch {}
+                              }}
+                            />
+                            <ActionButton
+                              title="Delete"
+                              variant="danger"
+                              small
+                              onPress={() => setDeletingOperator(op)}
+                            />
+                          </View>
                         )}
                       </View>
                     ))}
@@ -2481,7 +2538,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     </View>
                   )}
 
-                  {/* Working Fire Alert & Non-Fire Alert Sound Toggles (AD-052) */}
+                  {/* Working Fire Alert & Non-Fire Alert Sound On/Off Buttons (AD-052) */}
                   <View style={styles.settingToggleRow}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.rowPrimaryTitle}>Critical Fire Siren Sound</Text>
@@ -2489,16 +2546,28 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                         Audible repeating siren when Global Fire Overlay triggers
                       </Text>
                     </View>
-                    <Switch
-                      value={fireSoundEnabled}
+                    <TouchableOpacity
                       disabled={!isAdminRole}
-                      onValueChange={(val) => {
-                        setFireSoundEnabled(val);
-                        if (!val) setOverlayMuted(true);
+                      onPress={() => {
+                        const nextVal = !fireSoundEnabled;
+                        setFireSoundEnabled(nextVal);
+                        if (!nextVal) setOverlayMuted(true);
+                        showToast(nextVal ? 'Critical Fire Siren Sound turned ON.' : 'Critical Fire Siren Sound turned OFF.');
                       }}
-                      trackColor={{ false: '#334155', true: '#ef4444' }}
-                      thumbColor="#ffffff"
-                    />
+                      style={{
+                        paddingVertical: 8,
+                        paddingHorizontal: 14,
+                        borderRadius: 999,
+                        borderWidth: 1.5,
+                        borderColor: fireSoundEnabled ? '#ef4444' : '#475569',
+                        backgroundColor: fireSoundEnabled ? '#7f1d1d' : '#1e293b',
+                        opacity: isAdminRole ? 1 : 0.55,
+                      }}
+                    >
+                      <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '800' }}>
+                        {fireSoundEnabled ? '🔊 SOUND ON' : '🔇 SOUND OFF'}
+                      </Text>
+                    </TouchableOpacity>
                   </View>
 
                   <View style={styles.settingToggleRow}>
@@ -2508,13 +2577,27 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                         Audible alert tone for offline panel &amp; low battery faults
                       </Text>
                     </View>
-                    <Switch
-                      value={nonFireSound}
+                    <TouchableOpacity
                       disabled={!isAdminRole}
-                      onValueChange={setNonFireSound}
-                      trackColor={{ false: '#334155', true: '#3b82f6' }}
-                      thumbColor="#ffffff"
-                    />
+                      onPress={() => {
+                        const nextVal = !nonFireSound;
+                        setNonFireSound(nextVal);
+                        showToast(nextVal ? 'Non-Fire Offline Chime turned ON.' : 'Non-Fire Offline Chime turned OFF.');
+                      }}
+                      style={{
+                        paddingVertical: 8,
+                        paddingHorizontal: 14,
+                        borderRadius: 999,
+                        borderWidth: 1.5,
+                        borderColor: nonFireSound ? '#3b82f6' : '#475569',
+                        backgroundColor: nonFireSound ? '#1e3a8a' : '#1e293b',
+                        opacity: isAdminRole ? 1 : 0.55,
+                      }}
+                    >
+                      <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '800' }}>
+                        {nonFireSound ? '🔊 SOUND ON' : '🔇 SOUND OFF'}
+                      </Text>
+                    </TouchableOpacity>
                   </View>
 
                   <LabeledInput
@@ -2547,6 +2630,14 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     editable={isAdminRole}
                     value={incidentEmailRecip}
                     onChangeText={setIncidentEmailRecip}
+                    placeholder="dispatch@smartfire.pk, supervisor@smartfire.pk"
+                    errorText={(() => {
+                      const raw = String(incidentEmailRecip || '').trim();
+                      if (!raw) return 'At least one valid dispatch email is required';
+                      const parts = raw.split(',').map((e) => e.trim()).filter(Boolean);
+                      const invalid = parts.find((e) => !isValidAdminEmail(e));
+                      return invalid ? `Invalid email address: "${invalid}"` : '';
+                    })()}
                   />
 
                   <View style={{ flexDirection: 'row', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
@@ -2554,14 +2645,28 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                       title="🔊 Play Test Alarm Sound"
                       variant="secondary"
                       onPress={() => {
+                        if (!fireSoundEnabled) {
+                          showToast('Critical Fire Siren Sound is currently OFF — toggle SOUND ON to hear siren.', 'warning');
+                          return;
+                        }
                         playEmergencyTone('fire');
-                        showToast('Playing browser fire alert synthesizer test tone.');
+                        showToast('Playing browser fire alarm siren test burst.');
                       }}
                     />
                     {isAdminRole && (
                       <ActionButton
                         title="Save Console Settings"
                         loading={loading}
+                        disabled={(() => {
+                          const s1 = Number(sla1Min);
+                          const s5 = Number(sla5Min);
+                          const emails = String(incidentEmailRecip || '').split(',').map((e) => e.trim()).filter(Boolean);
+                          return (
+                            !Number.isFinite(s1) || s1 < 15 || s1 > 600 ||
+                            !Number.isFinite(s5) || s5 < 15 || s5 > 1800 ||
+                            emails.length === 0 || emails.some((e) => !isValidAdminEmail(e))
+                          );
+                        })()}
                         onPress={async () => {
                           const s1 = Number(sla1Min);
                           const s5 = Number(sla5Min);
@@ -2604,6 +2709,11 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   <Text style={styles.w09ColHeader}>
                     {isAdminRole ? 'ADMIN PROFILE & PASSWORD' : 'MY OPERATOR PASSWORD'}
                   </Text>
+                  <LabeledInput
+                    label={isAdminRole ? 'ADMIN EMAIL' : 'OPERATOR EMAIL'}
+                    editable={false}
+                    value={adminUser?.email || 'admin@smartfire.pk'}
+                  />
                   <LabeledInput
                     label="DISPLAY NAME"
                     required
@@ -3093,6 +3203,133 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   }}
                 />
               </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ====================================================================
+          EDIT OPERATOR MODAL (AD-064)
+         ==================================================================== */}
+      <Modal visible={Boolean(editingOperator)} transparent animationType="fade">
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxWidth: 480 }]}>
+            <Text style={styles.authCardTitle}>Edit Operator Account</Text>
+            <Text style={styles.authCardSubtitle}>
+              Update operator name, email, or optionally reset their login password.
+            </Text>
+            {editingOperator && (
+              <>
+                <LabeledInput
+                  label="OPERATOR FULL NAME"
+                  required
+                  value={editingOperator.fullName}
+                  onChangeText={(v) => setEditingOperator((prev) => ({ ...prev, fullName: v }))}
+                  placeholder="e.g. Hamza Tariq"
+                />
+                <LabeledInput
+                  label="OFFICIAL EMAIL"
+                  required
+                  value={editingOperator.email}
+                  onChangeText={(v) => setEditingOperator((prev) => ({ ...prev, email: v }))}
+                  placeholder="operator@smartfire.pk"
+                  errorText={
+                    editingOperator.email.trim() && !isValidAdminEmail(editingOperator.email)
+                      ? 'Enter a valid email address'
+                      : ''
+                  }
+                />
+                <LabeledInput
+                  label="NEW PASSWORD (OPTIONAL — LEAVE BLANK TO KEEP CURRENT)"
+                  value={editingOperator.password}
+                  onChangeText={(v) => setEditingOperator((prev) => ({ ...prev, password: v }))}
+                  placeholder="Leave blank or enter 8+ chars (no spaces)"
+                  secureTextEntry={!showEditOpPassword}
+                  rightTag={showEditOpPassword ? 'HIDE' : 'SHOW'}
+                  onRightTagPress={() => setShowEditOpPassword((v) => !v)}
+                  errorText={
+                    editingOperator.password
+                      ? /\s/.test(editingOperator.password)
+                        ? 'Password cannot contain spaces'
+                        : editingOperator.password.length < 8
+                        ? 'Minimum 8 characters required'
+                        : ''
+                      : ''
+                  }
+                />
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 12 }}>
+                  <ActionButton
+                    title="Cancel"
+                    variant="secondary"
+                    small
+                    onPress={() => setEditingOperator(null)}
+                  />
+                  <ActionButton
+                    title="Save Changes"
+                    variant="primary"
+                    small
+                    loading={loading}
+                    disabled={
+                      !editingOperator.fullName.trim() ||
+                      !isValidAdminEmail(editingOperator.email) ||
+                      (Boolean(editingOperator.password) &&
+                        (editingOperator.password.length < 8 || /\s/.test(editingOperator.password)))
+                    }
+                    onPress={async () => {
+                      try {
+                        await apiRequest(`/admin/operators/${editingOperator.id}`, 'PUT', {
+                          actorUserId: adminUser?.id || 1,
+                          fullName: editingOperator.fullName.trim(),
+                          email: editingOperator.email.trim(),
+                          ...(editingOperator.password ? { password: editingOperator.password } : {}),
+                        });
+                        setEditingOperator(null);
+                        showToast('Operator account updated successfully.');
+                        refreshData();
+                      } catch {}
+                    }}
+                  />
+                </View>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ====================================================================
+          DELETE OPERATOR CONFIRMATION MODAL (AD-064)
+         ==================================================================== */}
+      <Modal visible={Boolean(deletingOperator)} transparent animationType="fade">
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxWidth: 440 }]}>
+            <Text style={styles.authCardTitle}>Delete Operator Account?</Text>
+            <Text style={styles.authCardSubtitle}>
+              Are you sure you want to permanently remove {deletingOperator?.full_name} ({deletingOperator?.email})? They will no longer be able to log into the Admin Console.
+            </Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 12 }}>
+              <ActionButton
+                title="Cancel"
+                variant="secondary"
+                small
+                onPress={() => setDeletingOperator(null)}
+              />
+              <ActionButton
+                title="Delete Operator"
+                variant="danger"
+                small
+                loading={loading}
+                onPress={async () => {
+                  try {
+                    await apiRequest(`/admin/operators/${deletingOperator.id}`, 'DELETE', {
+                      actorUserId: adminUser?.id || 1,
+                    });
+                    const deletedName = deletingOperator.full_name;
+                    setDeletingOperator(null);
+                    showToast(`Operator ${deletedName} deleted.`);
+                    refreshData();
+                  } catch {}
+                }}
+              />
             </View>
           </View>
         </View>

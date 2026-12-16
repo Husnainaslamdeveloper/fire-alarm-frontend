@@ -163,27 +163,56 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
 
 const AppContext = createContext(null);
 
-// Synthesize emergency fire alarm beep on Web / Browser (US-ADM-03, US-SET-03, US-ADM-25)
+// Synthesize emergency fire alarm siren burst on Web / Browser (US-ADM-03, AD-052)
 export function playEmergencyTone(type = 'fire') {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return;
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type === 'fire' ? 'sawtooth' : 'sine';
-    osc.frequency.setValueAtTime(type === 'fire' ? 880 : 587, ctx.currentTime);
-    if (type === 'fire') {
-      osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.18);
-      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.35);
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      ctx.resume().catch(() => {});
     }
-    gain.gain.setValueAtTime(0.18, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.42);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.42);
+    const now = ctx.currentTime;
+    if (type === 'fire') {
+      // 3-pulse loud alternating fire siren burst (~1.35s)
+      for (let i = 0; i < 3; i++) {
+        const start = now + i * 0.45;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(840, start);
+        osc.frequency.exponentialRampToValueAtTime(1420, start + 0.19);
+        osc.frequency.exponentialRampToValueAtTime(840, start + 0.38);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.28, start + 0.03);
+        gain.gain.setValueAtTime(0.26, start + 0.32);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.42);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.43);
+      }
+      setTimeout(() => {
+        try { ctx.close(); } catch {}
+      }, 1500);
+    } else {
+      // Non-fire / offline 2-tone chime
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587, now);
+      osc.frequency.setValueAtTime(740, now + 0.16);
+      gain.gain.setValueAtTime(0.16, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.43);
+      setTimeout(() => {
+        try { ctx.close(); } catch {}
+      }, 600);
+    }
   } catch {
     // Browser audio may require initial user interaction
   }
