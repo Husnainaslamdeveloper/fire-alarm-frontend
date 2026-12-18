@@ -203,11 +203,16 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
 
   // W-19 Settings form
   const [settingsAdminName, setSettingsAdminName] = useState(initialSession?.full_name || 'Husnain (Admin)');
+  const [settingsAdminEmail, setSettingsAdminEmail] = useState(
+    initialSession?.email && initialSession.email !== 'admin@smartfire.pk'
+      ? initialSession.email
+      : 'alertshepherd@gmail.com'
+  );
   const [sla1Min, setSla1Min] = useState('60');
   const [sla5Min, setSla5Min] = useState('300');
   const [fireSoundEnabled, setFireSoundEnabled] = useState(true);
   const [nonFireSound, setNonFireSound] = useState(true);
-  const [incidentEmailRecip, setIncidentEmailRecip] = useState('dispatch@smartfire.pk, supervisor@smartfire.pk');
+  const [incidentEmailRecip, setIncidentEmailRecip] = useState('alertshepherd@gmail.com');
   const [currPass, setCurrPass] = useState('');
   const [newPass, setNewPass] = useState('');
   const [confPass, setConfPass] = useState('');
@@ -426,6 +431,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
       };
       setAdminUser(loggedUser);
       setSettingsAdminName(loggedUser.full_name || 'Husnain (Admin)');
+      setSettingsAdminEmail(loggedUser.email || 'alertshepherd@gmail.com');
       saveAdminSession(loggedUser);
       setAdminLoggedIn(true);
       setLoginPassword('');
@@ -536,7 +542,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 required
                 value={loginEmail}
                 onChangeText={(v) => { setLoginEmail(v); setAuthError(''); }}
-                placeholder="admin@smartfire.pk"
+                placeholder="alertshepherd@gmail.com"
                 errorText={loginEmail.trim() && !isValidAdminEmail(loginEmail) ? 'Enter a valid email address' : ''}
               />
 
@@ -597,7 +603,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 required
                 value={loginEmail}
                 onChangeText={(v) => { setLoginEmail(v); setAuthError(''); }}
-                placeholder="admin@smartfire.pk"
+                placeholder="alertshepherd@gmail.com"
                 errorText={loginEmail.trim() && !isValidAdminEmail(loginEmail) ? 'Enter a valid email address' : ''}
               />
               <ActionButton
@@ -612,6 +618,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   try {
                     const res = await apiRequest('/auth/forgot-password', 'POST', {
                       email: loginEmail.trim(),
+                      platform: 'web',
                     });
                     setOtpInput('');
                     setOtpTimer(60);
@@ -2473,7 +2480,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                       required
                       value={opEmail}
                       onChangeText={setOpEmail}
-                      placeholder="hamza.operator@smartfire.pk"
+                      placeholder="operator@gmail.com"
                       errorText={opEmail.trim() && !isValidAdminEmail(opEmail) ? 'Enter a valid email address' : ''}
                     />
                     <LabeledInput
@@ -2645,7 +2652,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     editable={isAdminRole}
                     value={incidentEmailRecip}
                     onChangeText={setIncidentEmailRecip}
-                    placeholder="dispatch@smartfire.pk, supervisor@smartfire.pk"
+                    placeholder="alertshepherd@gmail.com"
                     errorText={(() => {
                       const raw = String(incidentEmailRecip || '').trim();
                       if (!raw) return 'At least one valid dispatch email is required';
@@ -2679,6 +2686,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                           return (
                             !Number.isFinite(s1) || s1 < 15 || s1 > 600 ||
                             !Number.isFinite(s5) || s5 < 15 || s5 > 1800 ||
+                            !isValidAdminEmail(settingsAdminEmail) ||
                             emails.length === 0 || emails.some((e) => !isValidAdminEmail(e))
                           );
                         })()}
@@ -2693,6 +2701,10 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                             showToast('5-Minute SLA must be between 15 and 1800 seconds.', 'danger');
                             return;
                           }
+                          if (!isValidAdminEmail(settingsAdminEmail)) {
+                            showToast('Enter a valid Admin Email address.', 'danger');
+                            return;
+                          }
                           const emails = String(incidentEmailRecip || '')
                             .split(',')
                             .map((e) => e.trim())
@@ -2702,15 +2714,20 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                             return;
                           }
                           try {
-                            await apiRequest('/admin/settings', 'PUT', {
+                            const res = await apiRequest('/admin/settings', 'PUT', {
                               actorUserId: adminUser?.id || 1,
                               adminName: settingsAdminName.trim(),
+                              adminEmail: settingsAdminEmail.trim().toLowerCase(),
                               sla_confirm_fire_seconds: s1,
                               sla_final_decision_seconds: s5,
                               fire_sound_enabled: fireSoundEnabled,
                               non_fire_sound_enabled: nonFireSound,
                               incident_email_recipient: emails.join(', '),
                             });
+                            if (res?.updatedAdmin) {
+                              setAdminUser(res.updatedAdmin);
+                              saveAdminSession(res.updatedAdmin);
+                            }
                             showToast('Console & sound settings saved to Audit Log.');
                             refreshData();
                           } catch {}
@@ -2726,8 +2743,12 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   </Text>
                   <LabeledInput
                     label={isAdminRole ? 'ADMIN EMAIL' : 'OPERATOR EMAIL'}
-                    editable={false}
-                    value={adminUser?.email || 'admin@smartfire.pk'}
+                    required={isAdminRole}
+                    editable={isAdminRole}
+                    value={isAdminRole ? settingsAdminEmail : (adminUser?.email || '')}
+                    onChangeText={setSettingsAdminEmail}
+                    placeholder="alertshepherd@gmail.com"
+                    errorText={isAdminRole && settingsAdminEmail.trim() && !isValidAdminEmail(settingsAdminEmail) ? 'Enter a valid email address' : ''}
                   />
                   <LabeledInput
                     label="DISPLAY NAME"
@@ -3247,7 +3268,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   required
                   value={editingOperator.email}
                   onChangeText={(v) => setEditingOperator((prev) => ({ ...prev, email: v }))}
-                  placeholder="operator@smartfire.pk"
+                  placeholder="operator@gmail.com"
                   errorText={
                     editingOperator.email.trim() && !isValidAdminEmail(editingOperator.email)
                       ? 'Enter a valid email address'
