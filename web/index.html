@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Alert Shepherd — Admin Monitoring Console</title>
-  <link rel="icon" type="image/png" href="/assets/favicon.png" />
-  <link rel="apple-touch-icon" href="/assets/icon.png" />
+  <link rel="icon" type="image/png" href="/assets/favicon.png?v=20261218" />
+  <link rel="apple-touch-icon" href="/assets/brand-logo.png?v=20261218" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -51,7 +51,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;gap:10px;height:100vh;color:#94a3b8;font-size:14px;font-weight:600;">
-      <img src="/assets/favicon.png" alt="Alert Shepherd" style="width:28px;height:28px;border-radius:14px;" />
+      <img src="/assets/brand-logo.png?v=20261218" alt="Alert Shepherd" style="width:32px;height:32px;border-radius:16px;object-fit:contain;" />
       Loading Alert Shepherd — Admin Monitoring Console...
     </div>
   </div>
@@ -251,6 +251,26 @@
 
       const StatusBar = () => null;
 
+      const Image = ({ source, style, resizeMode = 'contain', accessibilityLabel }) => {
+        const src =
+          typeof source === 'string'
+            ? source
+            : source && typeof source === 'object'
+            ? source.uri || source.default || ''
+            : '';
+        if (!src) return null;
+        return React.createElement('img', {
+          src,
+          alt: accessibilityLabel || '',
+          draggable: false,
+          style: toDomStyle(style, {
+            objectFit: resizeMode === 'cover' ? 'cover' : resizeMode === 'stretch' ? 'fill' : 'contain',
+            display: 'block',
+            flexShrink: 0,
+          }),
+        });
+      };
+
       function useWindowDimensions() {
         const [dims, setDims] = React.useState({
           width: window.innerWidth,
@@ -321,6 +341,7 @@
         TextInput,
         Modal,
         StatusBar,
+        Image,
         ActivityIndicator,
         RefreshControl,
         KeyboardAvoidingView,
@@ -386,6 +407,10 @@
         ];
 
         function resolveRequire(reqPath) {
+          if (/\.(png|jpe?g|svg|webp|gif)$/i.test(String(reqPath || ''))) {
+            const assetFile = String(reqPath).split('/').pop();
+            return { uri: '/assets/' + assetFile + '?v=20261218' };
+          }
           if (moduleRegistry[reqPath]) return moduleRegistry[reqPath];
           const base = reqPath.split('/').pop().replace(/\.js$/, '');
           if (moduleRegistry[base]) return moduleRegistry[base];
@@ -393,7 +418,7 @@
         }
 
         for (const f of files) {
-          const res = await fetch(f.path + '?v=20261217');
+          const res = await fetch(f.path + '?v=20261218');
           if (!res.ok) throw new Error('Failed to fetch ' + f.path + ' (' + res.status + ')');
           const code = await res.text();
           // Use classic React runtime + transform-modules-commonjs

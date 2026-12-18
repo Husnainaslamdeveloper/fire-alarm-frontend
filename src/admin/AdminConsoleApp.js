@@ -14,6 +14,7 @@ import {
   StyleSheet,
   Modal,
   Switch,
+  Image,
 } from 'react-native';
 import { COLORS, ADMIN_WEB_SCREENS } from '../theme/tokens';
 import { useResponsive } from '../hooks/useResponsive';
@@ -77,49 +78,31 @@ function SearchInputWithClear({ value, onChangeText, placeholder, style }) {
   );
 }
 
-// Official Alert Shepherd Shield + Flame Logo Emblem
+// Official Alert Shepherd Brand Logo & Hardware Assets
+const BRAND_LOGO_IMG = require('../../assets/brand-logo.png');
+const PANEL_HUB_IMG = require('../../assets/panel-hub.png');
+const SMOKE_SENSOR_IMG = require('../../assets/smoke-sensor.png');
+const CALL_POINT_IMG = require('../../assets/call-point.png');
+
 function AlertShepherdBrandLogo({ size = 40 }) {
-  const shieldW = Math.round(size * 0.52);
-  const shieldH = Math.round(size * 0.58);
-  const flameW = Math.round(size * 0.24);
-  const flameH = Math.round(size * 0.30);
   return (
     <View
       style={{
         width: size,
         height: size,
         borderRadius: size / 2,
-        backgroundColor: '#DC2626',
+        backgroundColor: '#FFFFFF',
         alignItems: 'center',
         justifyContent: 'center',
+        overflow: 'hidden',
       }}
     >
-      <View
-        style={{
-          width: shieldW,
-          height: shieldH,
-          backgroundColor: '#FFFFFF',
-          borderTopLeftRadius: shieldW * 0.22,
-          borderTopRightRadius: shieldW * 0.22,
-          borderBottomLeftRadius: shieldW * 0.5,
-          borderBottomRightRadius: shieldW * 0.5,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <View
-          style={{
-            width: flameW,
-            height: flameH,
-            backgroundColor: '#DC2626',
-            borderTopLeftRadius: flameW * 0.8,
-            borderTopRightRadius: flameW * 0.25,
-            borderBottomLeftRadius: flameW * 0.5,
-            borderBottomRightRadius: flameW * 0.5,
-            transform: [{ rotate: '-10deg' }],
-          }}
-        />
-      </View>
+      <Image
+        source={BRAND_LOGO_IMG}
+        style={{ width: size, height: size, borderRadius: size / 2 }}
+        resizeMode="contain"
+        accessibilityLabel="Alert Shepherd Logo"
+      />
     </View>
   );
 }
@@ -210,6 +193,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
   // W-18 Add / Edit / Delete Operator states (Password required, NO 8-hour shift — AD-064)
   const [opName, setOpName] = useState('');
   const [opEmail, setOpEmail] = useState('');
+  const [opPhone, setOpPhone] = useState('');
   const [opPassword, setOpPassword] = useState('');
   const [showOpPassword, setShowOpPassword] = useState(false);
   const [opRole, setOpRole] = useState('operator');
@@ -1854,6 +1838,11 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                         style={styles.tableRowCard}
                         onPress={() => navigateTo('W-13', { panelId: p.id })}
                       >
+                        <Image
+                          source={PANEL_HUB_IMG}
+                          style={{ width: 42, height: 42, marginRight: 10 }}
+                          resizeMode="contain"
+                        />
                         <View style={{ flex: 1, gap: 4 }}>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                             <Text style={styles.rowPrimaryTitle}>
@@ -1920,7 +1909,10 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 <View style={styles.w13TwoColGrid}>
                   {/* Left Card: Customer & Panel Overview */}
                   <View style={styles.w09ColumnCard}>
-                    <Text style={styles.w09ColHeader}>CUSTOMER & PANEL OVERVIEW</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 }}>
+                      <Image source={PANEL_HUB_IMG} style={{ width: 46, height: 46 }} resizeMode="contain" />
+                      <Text style={[styles.w09ColHeader, { marginBottom: 0 }]}>CUSTOMER &amp; PANEL OVERVIEW</Text>
+                    </View>
                     {[
                       ['Panel Unique ID', currentPanel.panel_uid],
                       ['32-Bit Link Address', currentPanel.link_address_32bit || '—'],
@@ -1991,11 +1983,22 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                               s.status === 'Offline' && { borderColor: COLORS.dangerBorder },
                             ]}
                           >
-                            <View>
-                              <Text style={styles.sensorReadOnlyName}>{s.display_name}</Text>
-                              <Text style={{ color: COLORS.textSecondary, fontSize: 11, marginTop: 2 }}>
-                                Addr {s.hex_address} • Updated {s.last_updated_pkt}
-                              </Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                              <Image
+                                source={String(s.device_type || '').toLowerCase().includes('call') ? CALL_POINT_IMG : SMOKE_SENSOR_IMG}
+                                style={{
+                                  width: 30,
+                                  height: 30,
+                                  borderRadius: String(s.device_type || '').toLowerCase().includes('call') ? 6 : 0,
+                                }}
+                                resizeMode="contain"
+                              />
+                              <View>
+                                <Text style={styles.sensorReadOnlyName}>{s.display_name}</Text>
+                                <Text style={{ color: COLORS.textSecondary, fontSize: 11, marginTop: 2 }}>
+                                  Addr {s.hex_address} • Updated {s.last_updated_pkt}
+                                </Text>
+                              </View>
                             </View>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                               <StatusBadge
@@ -2406,7 +2409,9 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                               small
                             />
                           </View>
-                          <Text style={styles.rowSubText}>{op.email}</Text>
+                          <Text style={styles.rowSubText}>
+                            {op.email}{op.primary_phone ? ` • ${op.primary_phone}` : ''}
+                          </Text>
                         </View>
                         {op.id !== 1 && op.id !== adminUser?.id && (
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -2420,6 +2425,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                                   id: op.id,
                                   fullName: op.full_name || '',
                                   email: op.email || '',
+                                  phone: op.primary_phone || '',
                                   password: '',
                                 });
                               }}
@@ -2471,6 +2477,13 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                       errorText={opEmail.trim() && !isValidAdminEmail(opEmail) ? 'Enter a valid email address' : ''}
                     />
                     <LabeledInput
+                      label="PHONE NUMBER"
+                      optional
+                      value={opPhone}
+                      onChangeText={setOpPhone}
+                      placeholder="e.g. +92 300 1234567"
+                    />
+                    <LabeledInput
                       label="INITIAL PASSWORD"
                       required
                       value={opPassword}
@@ -2502,11 +2515,13 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                             actorUserId: adminUser?.id || 1,
                             fullName: opName.trim(),
                             email: opEmail.trim(),
+                            phone: opPhone.trim(),
                             password: opPassword,
                             role: opRole,
                           });
                           setOpName('');
                           setOpEmail('');
+                          setOpPhone('');
                           setOpPassword('');
                           setShowOpPassword(false);
                           if (res?.emailError) {
@@ -3240,6 +3255,13 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   }
                 />
                 <LabeledInput
+                  label="PHONE NUMBER"
+                  optional
+                  value={editingOperator.phone || ''}
+                  onChangeText={(v) => setEditingOperator((prev) => ({ ...prev, phone: v }))}
+                  placeholder="e.g. +92 300 1234567"
+                />
+                <LabeledInput
                   label="NEW PASSWORD (OPTIONAL — LEAVE BLANK TO KEEP CURRENT)"
                   value={editingOperator.password}
                   onChangeText={(v) => setEditingOperator((prev) => ({ ...prev, password: v }))}
@@ -3281,6 +3303,7 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                           actorUserId: adminUser?.id || 1,
                           fullName: editingOperator.fullName.trim(),
                           email: editingOperator.email.trim(),
+                          phone: String(editingOperator.phone || '').trim(),
                           ...(editingOperator.password ? { password: editingOperator.password } : {}),
                         });
                         setEditingOperator(null);

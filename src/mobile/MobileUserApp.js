@@ -17,6 +17,7 @@ import {
   Modal,
   Platform,
   StatusBar,
+  Image,
   ActivityIndicator,
   KeyboardAvoidingView,
   AppState,
@@ -46,52 +47,44 @@ import {
 } from './NativeHardwareWidgets';
 
 // ============================================================================
-// CUSTOM VECTOR-STYLE ICONS MATCHING FINAL DESIGN 5 (UPDATED)
+// OFFICIAL ALERT SHEPHERD BRAND LOGO & HARDWARE VISUAL ASSETS
 // ============================================================================
+const BRAND_LOGO_IMG = require('../../assets/brand-logo.png');
+const SMOKE_SENSOR_IMG = require('../../assets/smoke-sensor.png');
+const CALL_POINT_IMG = require('../../assets/call-point.png');
+const PANEL_HUB_IMG = require('../../assets/panel-hub.png');
 
 function AlertShepherdLogo({ size = 40 }) {
-  const shieldW = Math.round(size * 0.52);
-  const shieldH = Math.round(size * 0.58);
-  const flameW = Math.round(size * 0.24);
-  const flameH = Math.round(size * 0.30);
   return (
     <View
       style={{
         width: size,
         height: size,
         borderRadius: size / 2,
-        backgroundColor: C.red,
+        backgroundColor: C.white,
         alignItems: 'center',
         justifyContent: 'center',
+        overflow: 'hidden',
       }}
     >
-      <View
-        style={{
-          width: shieldW,
-          height: shieldH,
-          backgroundColor: C.white,
-          borderTopLeftRadius: shieldW * 0.22,
-          borderTopRightRadius: shieldW * 0.22,
-          borderBottomLeftRadius: shieldW * 0.5,
-          borderBottomRightRadius: shieldW * 0.5,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <View
-          style={{
-            width: flameW,
-            height: flameH,
-            backgroundColor: C.red,
-            borderTopLeftRadius: flameW * 0.8,
-            borderTopRightRadius: flameW * 0.25,
-            borderBottomLeftRadius: flameW * 0.5,
-            borderBottomRightRadius: flameW * 0.5,
-            transform: [{ rotate: '-10deg' }],
-          }}
-        />
-      </View>
+      <Image
+        source={BRAND_LOGO_IMG}
+        style={{ width: size, height: size, borderRadius: size / 2 }}
+        resizeMode="contain"
+        accessibilityLabel="Alert Shepherd Logo"
+      />
     </View>
+  );
+}
+
+function PanelHubGraphic({ size = 72 }) {
+  return (
+    <Image
+      source={PANEL_HUB_IMG}
+      style={{ width: size, height: size }}
+      resizeMode="contain"
+      accessibilityLabel="Alert Shepherd Wireless Fire Alarm Panel Hub"
+    />
   );
 }
 
@@ -146,31 +139,17 @@ function SettingsGearIcon({ size = 22, color = C.blue, innerBg = C.blueSoft }) {
   );
 }
 
-// Upgraded Smoke Sensor Icon: Ceiling Detector Dome + 3 Rising Wavy Smoke Plumes
-function DeviceTypeIcon({ type = 'smoke', color = C.blue }) {
+// Official Smoke Sensor & Call Point Product Icons
+function DeviceTypeIcon({ type = 'smoke', color = C.blue, size = 28 }) {
   const norm = String(type || 'smoke').toLowerCase();
   if (norm.includes('call')) {
     return (
-      <View
-        style={{
-          width: 20,
-          height: 20,
-          borderRadius: 4,
-          borderWidth: 2.2,
-          borderColor: color,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <View
-          style={{
-            width: 8,
-            height: 8,
-            borderRadius: 4,
-            backgroundColor: color,
-          }}
-        />
-      </View>
+      <Image
+        source={CALL_POINT_IMG}
+        style={{ width: size, height: size, borderRadius: Math.round(size * 0.22) }}
+        resizeMode="contain"
+        accessibilityLabel="Call Point"
+      />
     );
   }
   if (norm.includes('gas')) {
@@ -198,57 +177,12 @@ function DeviceTypeIcon({ type = 'smoke', color = C.blue }) {
     );
   }
   return (
-    <View style={{ width: 24, height: 24, alignItems: 'center', justifyContent: 'center' }}>
-      <View
-        style={{
-          width: 16,
-          height: 4,
-          borderRadius: 2,
-          borderWidth: 1.8,
-          borderColor: color,
-        }}
-      />
-      <View
-        style={{
-          width: 12,
-          height: 6,
-          borderBottomLeftRadius: 7,
-          borderBottomRightRadius: 7,
-          borderWidth: 1.8,
-          borderTopWidth: 0,
-          borderColor: color,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <View style={{ width: 2.5, height: 2.5, borderRadius: 1.5, backgroundColor: color }} />
-      </View>
-      <View style={{ flexDirection: 'row', gap: 3, marginTop: 2 }}>
-        {[0, 1, 2].map((i) => (
-          <View key={i} style={{ alignItems: 'center' }}>
-            <View
-              style={{
-                width: 2,
-                height: 4,
-                backgroundColor: color,
-                borderRadius: 1,
-                transform: [{ rotate: '16deg' }],
-              }}
-            />
-            <View
-              style={{
-                width: 2,
-                height: 4,
-                backgroundColor: color,
-                borderRadius: 1,
-                marginTop: -1,
-                transform: [{ rotate: '-16deg' }],
-              }}
-            />
-          </View>
-        ))}
-      </View>
-    </View>
+    <Image
+      source={SMOKE_SENSOR_IMG}
+      style={{ width: size + 2, height: size + 2 }}
+      resizeMode="contain"
+      accessibilityLabel="Smoke Sensor"
+    />
   );
 }
 
@@ -1717,13 +1651,16 @@ export default function MobileUserApp() {
               marginTop: 4,
             }}
           >
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text numberOfLines={1} style={{ fontSize: 15, fontWeight: '900', color: C.ink }}>
-                {cand.panel_uid}
-              </Text>
-              <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
-                DIP Addr: {cand.main_address || '0x01'} • Signal Active
-              </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+              <PanelHubGraphic size={40} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text numberOfLines={1} style={{ fontSize: 15, fontWeight: '900', color: C.ink }}>
+                  {cand.panel_uid}
+                </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: C.sub, marginTop: 2 }}>
+                  DIP Addr: {cand.main_address || '0x01'} • Signal Active
+                </Text>
+              </View>
             </View>
             <View style={{ flexShrink: 0 }}>
               <ASButton
@@ -2512,20 +2449,32 @@ export default function MobileUserApp() {
             <View style={[styles.centerScreenFull, { minHeight: safeMinHeight }]}>
               <View
                 style={{
-                  width: 148,
-                  height: 148,
-                  borderRadius: 74,
-                  backgroundColor: C.redSoft,
+                  width: 132,
+                  height: 132,
+                  borderRadius: 66,
+                  backgroundColor: C.white,
+                  borderWidth: 2,
+                  borderColor: C.redSoft,
                   alignItems: 'center',
                   justifyContent: 'center',
+                  shadowColor: '#000',
+                  shadowOpacity: 0.08,
+                  shadowRadius: 12,
+                  elevation: 3,
                 }}
               >
-                <AlertShepherdLogo size={108} />
+                <AlertShepherdLogo size={114} />
               </View>
-              <Text style={{ fontSize: 28, fontWeight: '900', color: C.ink, marginTop: 24 }}>
+              <Text style={{ fontSize: 28, fontWeight: '900', color: C.ink, marginTop: 20 }}>
                 Alert Shepherd
               </Text>
-              <ActivityIndicator size="small" color={C.red} style={{ marginTop: 28 }} />
+              <Text style={{ fontSize: 13, fontWeight: '700', color: C.sub, marginTop: 4 }}>
+                Smart Wireless Fire Alarm System
+              </Text>
+              <View style={{ marginTop: 22, alignItems: 'center' }}>
+                <PanelHubGraphic size={136} />
+              </View>
+              <ActivityIndicator size="small" color={C.red} style={{ marginTop: 22 }} />
             </View>
           )}
 
@@ -3228,9 +3177,9 @@ export default function MobileUserApp() {
               <View style={{ alignItems: 'center', marginVertical: 24 }}>
                 <View
                   style={{
-                    width: 170,
-                    height: 170,
-                    borderRadius: 85,
+                    width: 184,
+                    height: 184,
+                    borderRadius: 92,
                     backgroundColor: C.cardAlt,
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -3238,9 +3187,9 @@ export default function MobileUserApp() {
                 >
                   <View
                     style={{
-                      width: 120,
-                      height: 120,
-                      borderRadius: 60,
+                      width: 146,
+                      height: 146,
+                      borderRadius: 73,
                       backgroundColor: C.white,
                       borderWidth: 2,
                       borderStyle: 'dashed',
@@ -3249,7 +3198,7 @@ export default function MobileUserApp() {
                       justifyContent: 'center',
                     }}
                   >
-                    <Text style={{ fontSize: 44 }}>🛡️</Text>
+                    <PanelHubGraphic size={118} />
                   </View>
                 </View>
                 <Text style={{ fontSize: 21, fontWeight: '900', color: C.ink, marginTop: 26 }}>
@@ -3441,7 +3390,7 @@ export default function MobileUserApp() {
                     marginVertical: 14,
                   }}
                 >
-                  <Text style={{ fontSize: 44 }}>🔳</Text>
+                  <PanelHubGraphic size={72} />
                   <View>
                     <Text style={{ fontSize: 12, fontWeight: '700', color: C.sub, marginBottom: 4 }}>
                       Panel ID
@@ -3508,6 +3457,9 @@ export default function MobileUserApp() {
               {renderTopBar('Pair Panel', () => setScreenId('FD-10'))}
 
               <View style={{ alignItems: 'center' }}>
+                <View style={{ marginBottom: 10 }}>
+                  <PanelHubGraphic size={92} />
+                </View>
                 <ASBadge
                   label={`Connecting to Panel ${(manualPanelId || 'ASPNL000000').toUpperCase()}`}
                   tone="blue"
@@ -3829,16 +3781,18 @@ export default function MobileUserApp() {
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 }}>
                         <View
                           style={{
-                            width: 46,
-                            height: 46,
-                            borderRadius: 23,
-                            backgroundColor: isOffline || isAlarm ? C.redSoft : C.greenSoft,
+                            width: 50,
+                            height: 50,
+                            borderRadius: 25,
+                            backgroundColor: isOffline || isAlarm ? C.redSoft : C.softBg,
+                            borderWidth: 1.5,
+                            borderColor: isOffline || isAlarm ? C.redBorder : C.greenBorder,
                             alignItems: 'center',
                             justifyContent: 'center',
                             flexShrink: 0,
                           }}
                         >
-                          <Text style={{ fontSize: 21 }}>{isOffline ? '📡' : isAlarm ? '🔥' : '🛡️'}</Text>
+                          <PanelHubGraphic size={42} />
                         </View>
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -3922,15 +3876,17 @@ export default function MobileUserApp() {
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
                     <View
                       style={{
-                        width: 46,
-                        height: 46,
-                        borderRadius: 23,
-                        backgroundColor: C.redSoft,
+                        width: 50,
+                        height: 50,
+                        borderRadius: 25,
+                        backgroundColor: C.softBg,
+                        borderWidth: 1.5,
+                        borderColor: C.blueBorder,
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}
                     >
-                      <Text style={{ fontSize: 22 }}>🛡️</Text>
+                      <PanelHubGraphic size={42} />
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text style={{ fontSize: 17.5, fontWeight: '900', color: C.ink }}>
