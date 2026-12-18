@@ -32,6 +32,19 @@
       font-family: inherit;
       outline: none;
     }
+    [role="button"] {
+      transition: background-color 0.14s ease, border-color 0.14s ease, filter 0.14s ease, transform 0.08s ease;
+    }
+    [role="button"]:hover {
+      filter: brightness(1.08);
+    }
+    [role="button"]:active {
+      transform: scale(0.99);
+    }
+    input:focus, textarea:focus {
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
+      border-radius: 6px;
+    }
     ::-webkit-scrollbar {
       width: 7px;
       height: 7px;
@@ -418,7 +431,7 @@
         }
 
         for (const f of files) {
-          const res = await fetch(f.path + '?v=20261219');
+          const res = await fetch(f.path + '?v=20261219b');
           if (!res.ok) throw new Error('Failed to fetch ' + f.path + ' (' + res.status + ')');
           const code = await res.text();
           // Use classic React runtime + transform-modules-commonjs

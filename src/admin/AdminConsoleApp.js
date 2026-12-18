@@ -818,64 +818,87 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
 
   // ==========================================================================
   // MASTER LAYOUT SHELL (W-21) + CONSOLE SCREENS (W-06 to W-21)
+  // Clean grouped navigation — Notifications live in Top Header Bell Badge only
   // ==========================================================================
-  const navItems = [
-    { id: 'W-06', label: 'Dashboard', badge: null },
-    { id: 'W-08', label: 'Incidents', badge: activeIncidents.length > 0 ? activeIncidents.length : null, badgeTone: 'danger' },
-    { id: 'W-12', label: 'Panels (Read-Only)', badge: null },
-    { id: 'W-14', label: 'Customers', badge: null },
-    { id: 'W-15', label: 'Offline & Faults', badge: kpis.offline_total_faults > 0 ? kpis.offline_total_faults : null, badgeTone: 'warning' },
-    { id: 'W-16', label: 'Audit Log', badge: null },
+  const navGroups = [
     {
-      id: 'W-17',
-      label: 'Notifications',
-      badge: kpis.unread_notifications > 0 ? (kpis.unread_notifications > 99 ? '99+' : kpis.unread_notifications) : null,
-      badgeTone: 'danger',
+      title: 'OPERATIONS',
+      items: [
+        { id: 'W-06', icon: '◫', label: 'Dashboard', badge: null },
+        { id: 'W-08', icon: '⚠', label: 'Incidents', badge: activeIncidents.length > 0 ? activeIncidents.length : null, badgeTone: 'danger' },
+        { id: 'W-15', icon: '◎', label: 'Offline & Faults', badge: kpis.offline_total_faults > 0 ? kpis.offline_total_faults : null, badgeTone: 'warning' },
+      ],
     },
-    ...(isAdminRole ? [{ id: 'W-18', label: 'Operators', badge: null }] : []),
-    { id: 'W-19', label: 'Settings', badge: null },
+    {
+      title: 'DIRECTORY',
+      items: [
+        { id: 'W-12', icon: '▣', label: 'Panels', badge: kpis.total_panels > 0 ? kpis.total_panels : null, badgeTone: 'muted' },
+        { id: 'W-14', icon: '◉', label: 'Customers', badge: null },
+      ],
+    },
+    {
+      title: 'GOVERNANCE',
+      items: [
+        { id: 'W-16', icon: '☰', label: 'Audit Log', badge: null },
+        ...(isAdminRole ? [{ id: 'W-18', icon: '◈', label: 'Operators', badge: null }] : []),
+        { id: 'W-19', icon: '⚙', label: 'Settings', badge: null },
+      ],
+    },
   ];
 
   const renderSidebarContent = () => (
     <View style={styles.sidebarInner}>
       <View>
-        <View style={styles.sidebarBrand}>
-          <AlertShepherdBrandLogo size={38} />
+        <TouchableOpacity style={styles.sidebarBrand} onPress={() => navigateTo('W-06')}>
+          <AlertShepherdBrandLogo size={36} />
           <View style={{ flex: 1 }}>
             <Text style={styles.sidebarBrandTitle}>ALERT SHEPHERD</Text>
-            <Text style={styles.sidebarBrandSub}>Admin Monitoring Console</Text>
+            <Text style={styles.sidebarBrandSub}>Monitoring Console</Text>
           </View>
-        </View>
+        </TouchableOpacity>
 
         <View style={styles.sidebarDivider} />
 
-        {navItems.map((item) => {
-          const isActive =
-            screenId === item.id ||
-            (item.id === 'W-08' && screenId === 'W-09') ||
-            (item.id === 'W-12' && screenId === 'W-13');
-          return (
-            <TouchableOpacity
-              key={item.id}
-              style={[styles.navItem, isActive && styles.navItemActive]}
-              onPress={() => navigateTo(item.id)}
-            >
-              <Text style={[styles.navItemText, isActive && styles.navItemTextActive]}>
-                {item.label}
-              </Text>
-              {item.badge !== null && item.badge !== undefined ? (
-                <StatusBadge label={String(item.badge)} tone={item.badgeTone || 'info'} small />
-              ) : null}
-            </TouchableOpacity>
-          );
-        })}
+        {navGroups.map((group) => (
+          <View key={group.title} style={{ marginBottom: 14 }}>
+            <Text style={styles.sidebarSectionLabel}>{group.title}</Text>
+            {group.items.map((item) => {
+              const isActive =
+                screenId === item.id ||
+                (item.id === 'W-08' && screenId === 'W-09') ||
+                (item.id === 'W-12' && screenId === 'W-13');
+              return (
+                <TouchableOpacity
+                  key={item.id}
+                  style={[styles.navItem, isActive && styles.navItemActive]}
+                  onPress={() => navigateTo(item.id)}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                    <Text style={[styles.navItemIcon, isActive && styles.navItemIconActive]}>
+                      {item.icon}
+                    </Text>
+                    <Text style={[styles.navItemText, isActive && styles.navItemTextActive]}>
+                      {item.label}
+                    </Text>
+                  </View>
+                  {item.badge !== null && item.badge !== undefined ? (
+                    <StatusBadge label={String(item.badge)} tone={item.badgeTone || 'info'} small />
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ))}
       </View>
 
-      {/* Bottom Read-Only Policy Box matching W-06/W-09/W-13 Figma */}
+      {/* Compact Read-Only Policy Footer */}
       <View style={styles.readOnlyPolicyBox}>
-        <Text style={styles.readOnlyPolicyTitle}>READ-ONLY DATA POLICY</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: COLORS.accentCyan }} />
+          <Text style={styles.readOnlyPolicyTitle}>READ-ONLY TELEMETRY</Text>
+        </View>
         <Text style={styles.readOnlyPolicyText}>
-          Customer & sensor records are managed only via Homeowner App.
+          Customer &amp; sensor setup is managed exclusively in the Homeowner App.
         </Text>
       </View>
     </View>
@@ -1006,22 +1029,22 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
               )}
               <View style={{ flex: 1 }}>
                 <Text style={styles.topHeaderTitle}>
-                  {screenId === 'W-06' && 'System Monitoring Dashboard'}
-                  {screenId === 'W-08' && 'Incidents Management (Active & History)'}
-                  {screenId === 'W-09' && `Incident Detail (${currentIncident?.incident_code || '#INC'})`}
-                  {screenId === 'W-12' && 'Registered Panels Directory (Read-Only)'}
-                  {screenId === 'W-13' && 'Panel & Customer Full Record'}
-                  {screenId === 'W-14' && 'Customers Directory & Account Status'}
-                  {screenId === 'W-15' && 'Offline Panels & Sensor Faults Monitor'}
-                  {screenId === 'W-16' && 'Immutable Legal Audit Log'}
-                  {screenId === 'W-17' && 'Admin Notifications Center'}
-                  {screenId === 'W-18' && 'Operators & Role Access Management'}
-                  {screenId === 'W-19' && 'Admin Console & SLA Timer Settings'}
-                  {screenId === 'W-20' && 'System Error & Connection Recovery States'}
-                  {screenId === 'W-21' && 'Master Layout Shell & Reusable UI States'}
+                  {screenId === 'W-06' && 'Monitoring Overview'}
+                  {screenId === 'W-08' && 'Incidents'}
+                  {screenId === 'W-09' && `Incident ${currentIncident?.incident_code || '#INC'}`}
+                  {screenId === 'W-12' && 'Registered Panels'}
+                  {screenId === 'W-13' && 'Panel & Customer Record'}
+                  {screenId === 'W-14' && 'Customers'}
+                  {screenId === 'W-15' && 'Offline & Faults'}
+                  {screenId === 'W-16' && 'Audit Log'}
+                  {screenId === 'W-17' && 'Notifications'}
+                  {screenId === 'W-18' && 'Operators & Access'}
+                  {screenId === 'W-19' && 'Console Settings'}
+                  {screenId === 'W-20' && 'Connection & Recovery'}
+                  {screenId === 'W-21' && 'Console Overview'}
                 </Text>
                 <Text style={styles.topHeaderSub}>
-                  Pakistan Standard Time (PKT • UTC+5) • Real-Time Telemetry Stream
+                  PKT (UTC+5) • Real-Time Fire Telemetry
                 </Text>
               </View>
             </View>
@@ -1046,11 +1069,20 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     { color: serverConnected ? COLORS.safeText : COLORS.dangerSoftText },
                   ]}
                 >
-                  {serverConnected ? 'Live Server: Active' : 'Connection Lost (Retry)'}
+                  {serverConnected ? 'Live' : 'Reconnecting'}
                 </Text>
               </TouchableOpacity>
 
-              <TouchableOpacity style={styles.bellButton} onPress={() => navigateTo('W-17')}>
+              <TouchableOpacity
+                style={[
+                  styles.bellButton,
+                  screenId === 'W-17' && {
+                    backgroundColor: COLORS.primarySoftBg,
+                    borderColor: COLORS.primaryBorder,
+                  },
+                ]}
+                onPress={() => navigateTo('W-17')}
+              >
                 <Text style={{ fontSize: 15 }}>🔔</Text>
                 {kpis.unread_notifications > 0 && (
                   <View style={styles.bellBadge}>
@@ -1061,27 +1093,36 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                 )}
               </TouchableOpacity>
 
-              <TouchableOpacity style={styles.profilePill} onPress={() => navigateTo('W-19')}>
+              <TouchableOpacity
+                style={[
+                  styles.profilePill,
+                  screenId === 'W-19' && {
+                    backgroundColor: COLORS.primarySoftBg,
+                    borderColor: COLORS.primaryBorder,
+                  },
+                ]}
+                onPress={() => navigateTo('W-19')}
+              >
                 <View style={styles.avatarCircle}>
                   <Text style={styles.avatarText}>
                     {String(adminUser?.full_name || settingsAdminName || 'A').charAt(0).toUpperCase()}
                   </Text>
                 </View>
-                <Text style={styles.profilePillText}>
-                  {adminUser?.full_name || settingsAdminName}
-                </Text>
-                <StatusBadge
-                  label={isAdminRole ? 'ADMIN' : 'OPERATOR'}
-                  tone={isAdminRole ? 'info' : 'purple'}
-                  small
-                />
+                <View>
+                  <Text style={styles.profilePillText}>
+                    {adminUser?.full_name || settingsAdminName}
+                  </Text>
+                  <Text style={styles.profileRoleText}>
+                    {isAdminRole ? 'Administrator' : 'Operator'}
+                  </Text>
+                </View>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.logoutButton}
                 onPress={() => setShowLogoutConfirm(true)}
               >
-                <Text style={styles.logoutButtonText}>Log Out</Text>
+                <Text style={styles.logoutButtonText}>Sign Out</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1093,21 +1134,21 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                ============================================================== */}
             {screenId === 'W-06' && (
               <View>
-                {/* 6 KPI Summary Cards matching Figma W-06 */}
+                {/* 6 Executive KPI Summary Cards */}
                 <View style={styles.kpiGrid}>
                   <TouchableOpacity
-                    style={[styles.kpiCard, { borderColor: COLORS.borderDefault }]}
+                    style={[styles.kpiCard, { borderTopWidth: 3, borderTopColor: '#64748b' }]}
                     onPress={() => navigateTo('W-12')}
                   >
                     <Text style={styles.kpiLabel}>TOTAL PANELS</Text>
                     <Text style={[styles.kpiValue, { color: '#ffffff' }]}>
                       {kpis.total_panels.toLocaleString()}
                     </Text>
-                    <Text style={[styles.kpiSub, { color: COLORS.accentCyan }]}>View All Panels →</Text>
+                    <Text style={[styles.kpiSub, { color: COLORS.accentCyan }]}>View Directory →</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.kpiCard, { borderColor: COLORS.safeBorder }]}
+                    style={[styles.kpiCard, { borderTopWidth: 3, borderTopColor: COLORS.safeText }]}
                     onPress={() => {
                       setPanelStatusFilter('Working');
                       navigateTo('W-12');
@@ -1125,18 +1166,18 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.kpiCard, { borderColor: COLORS.warningBorder }]}
+                    style={[styles.kpiCard, { borderTopWidth: 3, borderTopColor: COLORS.warningText }]}
                     onPress={() => navigateTo('W-15')}
                   >
                     <Text style={styles.kpiLabel}>OFFLINE</Text>
                     <Text style={[styles.kpiValue, { color: COLORS.warningText }]}>
                       {kpis.offline_panels}
                     </Text>
-                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>View Offline →</Text>
+                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>View Faults →</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.kpiCard, { borderColor: COLORS.dangerBorder }]}
+                    style={[styles.kpiCard, { borderTopWidth: 3, borderTopColor: COLORS.dangerBright }]}
                     onPress={() => {
                       if (activeIncidents.length > 0) {
                         setOverlayMuted(false);
@@ -1151,24 +1192,26 @@ export default function AdminConsoleApp({ onSwitchToMobilePreview }) {
                     <Text style={[styles.kpiValue, { color: COLORS.dangerSoftText }]}>
                       {kpis.in_alarm_panels}
                     </Text>
-                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>
-                      {kpis.in_alarm_panels > 0 ? 'CRITICAL' : 'Normal'}
+                    <Text style={[styles.kpiSub, { color: kpis.in_alarm_panels > 0 ? COLORS.dangerSoftText : COLORS.textSecondary }]}>
+                      {kpis.in_alarm_panels > 0 ? 'CRITICAL' : 'All Clear'}
                     </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.kpiCard, { borderColor: COLORS.dangerBorder }]}
+                    style={[styles.kpiCard, { borderTopWidth: 3, borderTopColor: COLORS.danger }]}
                     onPress={() => navigateTo('W-08')}
                   >
                     <Text style={styles.kpiLabel}>ACTIVE INCIDENTS</Text>
                     <Text style={[styles.kpiValue, { color: COLORS.dangerBright }]}>
                       {kpis.active_incidents}
                     </Text>
-                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>Needs Action</Text>
+                    <Text style={[styles.kpiSub, { color: COLORS.textSecondary }]}>
+                      {kpis.active_incidents > 0 ? 'Needs Action' : 'None Active'}
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={[styles.kpiCard, { borderColor: COLORS.primaryBorder }]}
+                    style={[styles.kpiCard, { borderTopWidth: 3, borderTopColor: COLORS.accentCyan }]}
                     onPress={() => {
                       setIncidentTab('History');
                       navigateTo('W-08');
@@ -3758,10 +3801,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   sidebar: {
-    width: 240,
-    backgroundColor: COLORS.bgPrimary,
+    width: 244,
+    backgroundColor: '#0a1020',
     borderRightWidth: 1,
-    borderColor: COLORS.borderSubtle,
+    borderColor: '#1a2540',
   },
   sidebarMobileOverlay: {
     position: 'absolute',
@@ -3781,74 +3824,99 @@ const styles = StyleSheet.create({
   sidebarBrand: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 11,
     marginBottom: 14,
+    paddingHorizontal: 4,
   },
   sidebarBrandTitle: {
     color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 13.5,
+    fontWeight: '900',
+    letterSpacing: 0.6,
   },
   sidebarBrandSub: {
-    color: COLORS.textSecondary,
+    color: COLORS.textMuted,
     fontSize: 10.5,
+    fontWeight: '600',
+    marginTop: 1,
   },
   sidebarDivider: {
     height: 1,
-    backgroundColor: COLORS.borderSubtle,
-    marginBottom: 12,
+    backgroundColor: '#1a2540',
+    marginBottom: 14,
+  },
+  sidebarSectionLabel: {
+    color: '#64748b',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.9,
+    paddingHorizontal: 10,
+    marginBottom: 6,
   },
   navItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    marginBottom: 4,
+    paddingVertical: 9,
+    paddingHorizontal: 11,
+    borderRadius: 9,
+    marginBottom: 3,
+    borderLeftWidth: 3,
+    borderLeftColor: 'transparent',
     borderWidth: 1,
     borderColor: 'transparent',
   },
   navItemActive: {
-    backgroundColor: COLORS.primarySoftBg,
-    borderColor: COLORS.primaryBorder,
+    backgroundColor: 'rgba(37, 99, 235, 0.14)',
+    borderColor: 'rgba(59, 130, 246, 0.25)',
+    borderLeftColor: '#3b82f6',
+  },
+  navItemIcon: {
+    color: '#64748b',
+    fontSize: 13,
+    width: 16,
+    textAlign: 'center',
+  },
+  navItemIconActive: {
+    color: '#60a5fa',
   },
   navItemText: {
-    color: COLORS.textSecondary,
-    fontSize: 12.5,
+    color: '#94a3b8',
+    fontSize: 13,
     fontWeight: '600',
   },
   navItemTextActive: {
-    color: '#ffffff',
+    color: '#f8fafc',
     fontWeight: '800',
   },
   readOnlyPolicyBox: {
-    backgroundColor: COLORS.bgSurface,
+    backgroundColor: 'rgba(15, 23, 42, 0.75)',
     borderWidth: 1,
-    borderColor: COLORS.borderDefault,
-    borderRadius: 12,
-    padding: 12,
+    borderColor: '#1e293b',
+    borderRadius: 11,
+    padding: 11,
   },
   readOnlyPolicyTitle: {
-    color: COLORS.accentCyan,
-    fontSize: 10,
+    color: '#94a3b8',
+    fontSize: 9.5,
     fontWeight: '800',
-    marginBottom: 4,
+    letterSpacing: 0.6,
   },
   readOnlyPolicyText: {
-    color: COLORS.textSecondary,
+    color: '#64748b',
     fontSize: 10.5,
     lineHeight: 15,
   },
   contentColumn: {
     flex: 1,
+    backgroundColor: '#070c18',
   },
   topHeader: {
-    backgroundColor: COLORS.bgPrimary,
+    backgroundColor: '#0b1121',
     borderBottomWidth: 1,
-    borderColor: COLORS.borderSubtle,
+    borderColor: '#1a2540',
     paddingVertical: 12,
-    paddingHorizontal: 22,
+    paddingHorizontal: 24,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -3864,13 +3932,15 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   topHeaderTitle: {
-    color: '#ffffff',
+    color: '#f8fafc',
     fontSize: 18,
     fontWeight: '800',
+    letterSpacing: -0.2,
   },
   topHeaderSub: {
-    color: COLORS.textSecondary,
-    fontSize: 11.5,
+    color: '#64748b',
+    fontSize: 11,
+    fontWeight: '600',
     marginTop: 2,
   },
   topHeaderRight: {
@@ -3999,42 +4069,47 @@ const styles = StyleSheet.create({
   profilePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: COLORS.bgCard,
+    gap: 9,
+    backgroundColor: '#0f172a',
     borderWidth: 1,
-    borderColor: COLORS.borderDefault,
+    borderColor: '#1e293b',
     borderRadius: 10,
-    paddingVertical: 6,
-    paddingHorizontal: 12,
+    paddingVertical: 5,
+    paddingHorizontal: 11,
   },
   avatarCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarText: {
     color: '#ffffff',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
   profilePillText: {
-    color: '#ffffff',
+    color: '#f8fafc',
     fontSize: 12,
     fontWeight: '700',
   },
+  profileRoleText: {
+    color: '#64748b',
+    fontSize: 10,
+    fontWeight: '600',
+  },
   logoutButton: {
-    backgroundColor: COLORS.bgCard,
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
     borderWidth: 1,
-    borderColor: COLORS.borderDefault,
+    borderColor: 'rgba(239, 68, 68, 0.25)',
     borderRadius: 10,
     paddingVertical: 8,
-    paddingHorizontal: 14,
+    paddingHorizontal: 13,
   },
   logoutButtonText: {
-    color: '#ffffff',
+    color: '#fca5a5',
     fontSize: 12,
     fontWeight: '700',
   },
@@ -4042,32 +4117,34 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   viewportContent: {
-    padding: 20,
-    paddingBottom: 48,
+    padding: 24,
+    paddingBottom: 52,
   },
   kpiGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 12,
-    marginBottom: 18,
+    gap: 14,
+    marginBottom: 20,
   },
   kpiCard: {
     flex: 1,
-    minWidth: 155,
-    backgroundColor: COLORS.bgCard,
-    borderWidth: 1.5,
+    minWidth: 162,
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#1e293b',
     borderRadius: 14,
     padding: 16,
   },
   kpiLabel: {
-    color: COLORS.textSecondary,
+    color: '#94a3b8',
     fontSize: 10.5,
     fontWeight: '800',
-    letterSpacing: 0.4,
+    letterSpacing: 0.6,
   },
   kpiValue: {
-    fontSize: 28,
+    fontSize: 30,
     fontWeight: '800',
+    letterSpacing: -0.5,
     marginVertical: 6,
   },
   kpiSub: {
@@ -4119,11 +4196,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   surfaceCard: {
-    backgroundColor: COLORS.bgCard,
+    backgroundColor: '#0f172a',
     borderWidth: 1,
-    borderColor: COLORS.borderSubtle,
+    borderColor: '#1e293b',
     borderRadius: 16,
-    padding: 18,
+    padding: 20,
   },
   sectionTitle: {
     color: '#ffffff',
@@ -4216,9 +4293,9 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   tableRowCard: {
-    backgroundColor: COLORS.bgPrimary,
+    backgroundColor: '#0b1222',
     borderWidth: 1,
-    borderColor: COLORS.borderSubtle,
+    borderColor: '#1e293b',
     borderRadius: 12,
     padding: 15,
     marginBottom: 10,
