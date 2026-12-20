@@ -486,8 +486,8 @@ function ASBadge({ label, tone = 'green', onPress = null }) {
   );
 }
 
-function DeviceTypeDropdown({ selectedType, onSelectType }) {
-  const [expanded, setExpanded] = useState(true);
+function DeviceTypeDropdown({ selectedType, onSelectType, disabled = false }) {
+  const [expanded, setExpanded] = useState(!disabled);
   const options = [
     { key: 'smoke', label: 'Smoke Sensor' },
     { key: 'gas', label: 'Gas Sensor' },
@@ -498,17 +498,18 @@ function DeviceTypeDropdown({ selectedType, onSelectType }) {
   return (
     <View style={{ marginBottom: 12 }}>
       <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 5, marginLeft: 2 }}>
-        Select Device Type
+        {disabled ? 'Device Type' : 'Select Device Type'}
       </Text>
       <TouchableOpacity
+        disabled={disabled}
         activeOpacity={0.85}
-        onPress={() => setExpanded(!expanded)}
+        onPress={() => !disabled && setExpanded(!expanded)}
         style={{
           height: 46,
           borderRadius: 14,
-          backgroundColor: C.white,
-          borderWidth: 2,
-          borderColor: C.blue,
+          backgroundColor: disabled ? C.softBg : C.white,
+          borderWidth: disabled ? 1.4 : 2,
+          borderColor: disabled ? C.border : C.blue,
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -516,13 +517,15 @@ function DeviceTypeDropdown({ selectedType, onSelectType }) {
         }}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <DeviceTypeIcon type={current.key} color={C.blue} />
-          <Text style={{ fontSize: 14, fontWeight: '800', color: C.ink }}>{current.label}</Text>
+          <DeviceTypeIcon type={current.key} color={disabled ? C.sub : C.blue} />
+          <Text style={{ fontSize: 14, fontWeight: '800', color: disabled ? C.sub : C.ink }}>{current.label}</Text>
         </View>
-        <Text style={{ fontSize: 16, fontWeight: '900', color: C.blue }}>{expanded ? '▴' : '▾'}</Text>
+        {!disabled && (
+          <Text style={{ fontSize: 16, fontWeight: '900', color: C.blue }}>{expanded ? '▴' : '▾'}</Text>
+        )}
       </TouchableOpacity>
 
-      {expanded && (
+      {!disabled && expanded && (
         <View
           style={{
             marginTop: 6,
@@ -1029,8 +1032,12 @@ export default function MobileUserApp() {
   // Custom floor input for FD-23 & FD-25 (UA-124)
   const [customFloorInput, setCustomFloorInput] = useState('');
 
-  // History filter (FD-33)
+  // History filter & back-navigation origin tracking (FD-33 / FD-32 / FD-25)
   const [historyFilter, setHistoryFilter] = useState('All');
+  const [historyReturnScreen, setHistoryReturnScreen] = useState('FD-32');
+  const [sensorDetailReturnScreen, setSensorDetailReturnScreen] = useState('FD-19');
+  const [sensorDetailReadOnly, setSensorDetailReadOnly] = useState(false);
+  const [notifSensorPreview, setNotifSensorPreview] = useState(null);
 
   // Profile & Settings states (FD-34..FD-41)
   const [profName, setProfName] = useState('');
@@ -1516,6 +1523,9 @@ export default function MobileUserApp() {
         setSetupDeviceType('smoke');
         setSetupFloorName(floors[0]?.floor_name || '1st Floor');
         setSetupDeviceName('');
+        setSensorDetailReturnScreen('FD-19');
+        setSensorDetailReadOnly(false);
+        setNotifSensorPreview(null);
         setScreenId('FD-23');
       }, 1200);
       return () => clearTimeout(t);
@@ -1765,6 +1775,7 @@ export default function MobileUserApp() {
           {onBack && (
             <TouchableOpacity
               onPress={onBack}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               style={{
                 width: 42,
                 height: 42,
@@ -1776,15 +1787,29 @@ export default function MobileUserApp() {
                 justifyContent: 'center',
               }}
             >
-              <Text style={{ fontSize: 18, fontWeight: '900', color: dark ? C.white : C.ink }}>←</Text>
+              <Text
+                style={{
+                  fontSize: 20,
+                  lineHeight: 22,
+                  fontWeight: '900',
+                  color: dark ? C.white : C.ink,
+                  includeFontPadding: false,
+                  textAlign: 'center',
+                  textAlignVertical: 'center',
+                }}
+              >
+                ←
+              </Text>
             </TouchableOpacity>
           )}
           <Text
             numberOfLines={1}
             style={{
               fontSize: 21,
+              lineHeight: 26,
               fontWeight: '900',
               color: dark ? C.white : C.ink,
+              includeFontPadding: false,
               flex: 1,
             }}
           >
@@ -1836,6 +1861,7 @@ export default function MobileUserApp() {
   // Reusable Floor-Wise Grouped Panel View for FD-19, FD-24, FD-31, FD-38
   const renderFloorWisePanelView = (opts = {}) => {
     const isGuest = opts.guest === true || currentDeviceRole === 'guest';
+    const isPanelOffline = Boolean(activePanel && (activePanel.status === 'Offline' || activePanel.is_online === false));
     const hasLowBatt = opts.lowBatt === true || lowBatteryDevices.length > 0;
     const isAddedToast = opts.addedToast === true && lastAddedDevice;
 
@@ -1853,6 +1879,8 @@ export default function MobileUserApp() {
             () => setScreenId(opts.guest ? 'FD-37' : panels.length > 0 ? 'FD-15' : 'FD-08'),
             isGuest ? (
               <ASBadge label="Guest View" tone="amber" />
+            ) : isPanelOffline ? (
+              <ASBadge label="Offline (View-Only)" tone="red" />
             ) : (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 {/* Quick Test Button -> FD-27 (Blocked when 0 paired devices exist) */}
@@ -2117,6 +2145,9 @@ export default function MobileUserApp() {
                         setEditDeviceType(item.type || 'smoke');
                         setEditDeviceName(item.name);
                         setEditFloorName(fl.floorName);
+                        setNotifSensorPreview(null);
+                        setSensorDetailReturnScreen('FD-19');
+                        setSensorDetailReadOnly(isPanelOffline);
                         setScreenId('FD-25');
                       }}
                       style={{
@@ -2198,7 +2229,7 @@ export default function MobileUserApp() {
             </View>
           )}
 
-          {!isGuest && (
+          {!isGuest && !isPanelOffline && (
             <ASButton
               label="+ Add Sensor / Call Point"
               tone="blue"
@@ -2225,11 +2256,9 @@ export default function MobileUserApp() {
       ? C.red
       : screenId === 'FD-10'
       ? '#0B1220'
-      : screenId === 'FD-32'
-      ? '#1E293B'
       : C.appBg;
 
-  const isDarkScreen = ['FD-10', 'FD-29', 'FD-32'].includes(screenId);
+  const isDarkScreen = ['FD-10', 'FD-29'].includes(screenId);
 
   // Render FD-10 (Scan QR Code) as a dedicated full-screen CameraView OUTSIDE ScrollView
   // (Prevents Android black-screen clipping when CameraView is nested in ScrollView)
@@ -3554,10 +3583,17 @@ export default function MobileUserApp() {
                   }}
                 />
                 <ASButton
-                  label="Back to Home"
+                  label={sensorDetailReturnScreen === 'FD-32' ? 'Back to Notifications' : 'Back to Home'}
                   tone="outline"
                   height={50}
-                  onPress={() => setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08')}
+                  onPress={() => {
+                    if (sensorDetailReturnScreen === 'FD-32') {
+                      setSensorDetailReturnScreen('FD-19');
+                      setScreenId('FD-32');
+                    } else {
+                      setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08');
+                    }
+                  }}
                 />
               </View>
             </View>
@@ -4389,9 +4425,41 @@ export default function MobileUserApp() {
           {/* ================================================================
               FD-23: DEVICE SETUP (DROPDOWN: SMOKE / GAS / CALL POINT + FLOOR + NAME) (US-23)
              ================================================================ */}
-          {screenId === 'FD-23' && (
+          {screenId === 'FD-23' && (() => {
+            const isPanelOfflineNow = Boolean(activePanel && (activePanel.status === 'Offline' || activePanel.is_online === false));
+            const isSetupLocked = isPanelOfflineNow || sensorDetailReadOnly;
+            const handleSetupBack = () => {
+              if (sensorDetailReturnScreen === 'FD-32') {
+                setSensorDetailReadOnly(false);
+                setNotifSensorPreview(null);
+                setScreenId('FD-32');
+                return;
+              }
+              setScreenId(isPanelOfflineNow ? (panels.length > 0 ? 'FD-15' : 'FD-08') : 'FD-19');
+            };
+            return (
             <View>
-              {renderTopBar('Device Setup', () => setScreenId('FD-19'))}
+              {renderTopBar(isSetupLocked ? 'Sensor Details' : 'Device Setup', handleSetupBack)}
+
+              {isPanelOfflineNow && (
+                <View
+                  style={{
+                    borderRadius: 14,
+                    backgroundColor: C.redSoft,
+                    borderWidth: 1.4,
+                    borderColor: C.redBorder,
+                    padding: 12,
+                    marginBottom: 14,
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: C.red }}>
+                    🔴 Panel Offline — View-Only Mode
+                  </Text>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 3 }}>
+                    Editing or configuring sensors is disabled while this panel is offline.
+                  </Text>
+                </View>
+              )}
 
               {(() => {
                 const targetSensor =
@@ -4430,74 +4498,81 @@ export default function MobileUserApp() {
               <DeviceTypeDropdown
                 selectedType={setupDeviceType}
                 onSelectType={setSetupDeviceType}
+                disabled={isSetupLocked}
               />
 
               <ASField
                 label="Assign Floor / Apartment"
-                required
+                required={!isSetupLocked}
+                readOnly={isSetupLocked}
                 maxLength={40}
                 value={setupFloorName}
                 onChangeText={setSetupFloorName}
                 placeholder="e.g. 1st Floor or Basement"
-                error={Boolean(setupFloorName.trim() && hasEmojiClient(setupFloorName))}
+                error={Boolean(!isSetupLocked && setupFloorName.trim() && hasEmojiClient(setupFloorName))}
                 height={44}
               />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-                {['Ground Floor', '1st Floor', '2nd Floor', 'Basement', 'Rooftop'].map((fl) => (
-                  <ASChip
-                    key={fl}
-                    label={fl}
-                    active={setupFloorName.toLowerCase() === fl.toLowerCase()}
-                    onPress={() => setSetupFloorName(fl)}
-                  />
-                ))}
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 }}>
-                <TextInput
-                  value={customFloorInput}
-                  onChangeText={setCustomFloorInput}
-                  maxLength={40}
-                  placeholder="+ Custom Floor (e.g. Mezzanine)"
-                  placeholderTextColor={C.muted}
-                  style={{
-                    flex: 1,
-                    height: 40,
-                    borderRadius: 12,
-                    borderWidth: 1.3,
-                    borderColor: C.borderStrong,
-                    backgroundColor: C.white,
-                    paddingHorizontal: 12,
-                    fontSize: 13,
-                    fontWeight: '700',
-                    color: C.ink,
-                  }}
-                />
-                <ASButton
-                  label="+ Use"
-                  tone="softBlue"
-                  height={40}
-                  fontSize={12.5}
-                  disabled={!customFloorInput.trim()}
-                  onPress={() => {
-                    const fErr = validateCleanLabelClient(customFloorInput, 'Floor Name', 40);
-                    if (fErr) { showToast(fErr, 'danger'); return; }
-                    setSetupFloorName(customFloorInput.trim());
-                    setCustomFloorInput('');
-                  }}
-                />
-              </View>
+              {!isSetupLocked && (
+                <>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                    {['Ground Floor', '1st Floor', '2nd Floor', 'Basement', 'Rooftop'].map((fl) => (
+                      <ASChip
+                        key={fl}
+                        label={fl}
+                        active={setupFloorName.toLowerCase() === fl.toLowerCase()}
+                        onPress={() => setSetupFloorName(fl)}
+                      />
+                    ))}
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+                    <TextInput
+                      value={customFloorInput}
+                      onChangeText={setCustomFloorInput}
+                      maxLength={40}
+                      placeholder="+ Custom Floor (e.g. Mezzanine)"
+                      placeholderTextColor={C.muted}
+                      style={{
+                        flex: 1,
+                        height: 40,
+                        borderRadius: 12,
+                        borderWidth: 1.3,
+                        borderColor: C.borderStrong,
+                        backgroundColor: C.white,
+                        paddingHorizontal: 12,
+                        fontSize: 13,
+                        fontWeight: '700',
+                        color: C.ink,
+                      }}
+                    />
+                    <ASButton
+                      label="+ Use"
+                      tone="softBlue"
+                      height={40}
+                      fontSize={12.5}
+                      disabled={!customFloorInput.trim()}
+                      onPress={() => {
+                        const fErr = validateCleanLabelClient(customFloorInput, 'Floor Name', 40);
+                        if (fErr) { showToast(fErr, 'danger'); return; }
+                        setSetupFloorName(customFloorInput.trim());
+                        setCustomFloorInput('');
+                      }}
+                    />
+                  </View>
+                </>
+              )}
 
               <ASField
                 label="Device Name (Room / Area)"
-                required
+                required={!isSetupLocked}
+                readOnly={isSetupLocked}
                 maxLength={50}
                 value={setupDeviceName}
                 onChangeText={setSetupDeviceName}
                 placeholder="e.g. Kitchen Sensor"
-                error={Boolean(setupDeviceName.trim() && hasEmojiClient(setupDeviceName))}
-                focus
+                error={Boolean(!isSetupLocked && setupDeviceName.trim() && hasEmojiClient(setupDeviceName))}
+                focus={!isSetupLocked}
               />
-              {(() => {
+              {!isSetupLocked && (() => {
                 const dup = sensors.find(
                   (s) =>
                     s.id !== newlyPairedSensorId &&
@@ -4510,69 +4585,74 @@ export default function MobileUserApp() {
                   </Text>
                 ) : null;
               })()}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: C.sub, marginBottom: 8 }}>
-                Quick Room Names
-              </Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
-                {['Kitchen', 'Bedroom', 'Lounge', 'Hallway'].map((rm) => (
-                  <ASChip
-                    key={rm}
-                    label={rm}
-                    active={setupDeviceName.toLowerCase() === rm.toLowerCase()}
-                    onPress={() => setSetupDeviceName(rm)}
-                  />
-                ))}
-              </View>
+              {!isSetupLocked && (
+                <>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: C.sub, marginBottom: 8 }}>
+                    Quick Room Names
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
+                    {['Kitchen', 'Bedroom', 'Lounge', 'Hallway'].map((rm) => (
+                      <ASChip
+                        key={rm}
+                        label={rm}
+                        active={setupDeviceName.toLowerCase() === rm.toLowerCase()}
+                        onPress={() => setSetupDeviceName(rm)}
+                      />
+                    ))}
+                  </View>
 
-              <ASButton
-                label="Save Device"
-                tone="blue"
-                disabled={!setupDeviceName.trim() || !setupFloorName.trim()}
-                onPress={async () => {
-                  const fErr = validateCleanLabelClient(setupFloorName, 'Floor Name', 40);
-                  if (fErr) { showToast(fErr, 'danger'); return; }
-                  const dErr = validateCleanLabelClient(setupDeviceName, 'Device Name', 60);
-                  if (dErr) { showToast(dErr, 'danger'); return; }
-                  try {
-                    const targetSensorId =
-                      newlyPairedSensorId ||
-                      sensors.find((s) => s.is_unnamed)?.id ||
-                      sensors[sensors.length - 1]?.id ||
-                      null;
-                    if (!targetSensorId) {
-                      showToast('No hardware sensor detected yet. Press the physical sensor button first.', 'danger');
-                      setScreenId('FD-19');
-                      return;
-                    }
-                    await apiRequest(`/sensors/${targetSensorId}`, 'PUT', {
-                      userId: currentUserId,
-                      floorName: setupFloorName.trim(),
-                      roomName: setupDeviceName.trim(),
-                      deviceType: setupDeviceType,
-                    });
-                    setLastAddedDevice({
-                      id: targetSensorId,
-                      name: setupDeviceName.trim(),
-                      floorName: setupFloorName.trim(),
-                    });
-                    setNewlyPairedSensorId(null);
-                    // Send CMD: EXIT_PAIRING_MODE to panel after saving device mapping
-                    if (activePanel?.id) {
-                      sendWsCommand({
-                        cmd: 'EXIT_PAIRING_MODE',
-                        panel_id: activePanel.panel_uid,
-                        timestamp: Math.floor(Date.now() / 1000),
-                      });
+                  <ASButton
+                    label="Save Device"
+                    tone="blue"
+                    disabled={!setupDeviceName.trim() || !setupFloorName.trim()}
+                    onPress={async () => {
+                      const fErr = validateCleanLabelClient(setupFloorName, 'Floor Name', 40);
+                      if (fErr) { showToast(fErr, 'danger'); return; }
+                      const dErr = validateCleanLabelClient(setupDeviceName, 'Device Name', 60);
+                      if (dErr) { showToast(dErr, 'danger'); return; }
                       try {
-                        await apiRequest(`/panels/${activePanel.id}/exit-pairing-mode`, 'POST', {});
+                        const targetSensorId =
+                          newlyPairedSensorId ||
+                          sensors.find((s) => s.is_unnamed)?.id ||
+                          sensors[sensors.length - 1]?.id ||
+                          null;
+                        if (!targetSensorId) {
+                          showToast('No hardware sensor detected yet. Press the physical sensor button first.', 'danger');
+                          setScreenId('FD-19');
+                          return;
+                        }
+                        await apiRequest(`/sensors/${targetSensorId}`, 'PUT', {
+                          userId: currentUserId,
+                          floorName: setupFloorName.trim(),
+                          roomName: setupDeviceName.trim(),
+                          deviceType: setupDeviceType,
+                        });
+                        setLastAddedDevice({
+                          id: targetSensorId,
+                          name: setupDeviceName.trim(),
+                          floorName: setupFloorName.trim(),
+                        });
+                        setNewlyPairedSensorId(null);
+                        // Send CMD: EXIT_PAIRING_MODE to panel after saving device mapping
+                        if (activePanel?.id) {
+                          sendWsCommand({
+                            cmd: 'EXIT_PAIRING_MODE',
+                            panel_id: activePanel.panel_uid,
+                            timestamp: Math.floor(Date.now() / 1000),
+                          });
+                          try {
+                            await apiRequest(`/panels/${activePanel.id}/exit-pairing-mode`, 'POST', {});
+                          } catch {}
+                        }
+                        setScreenId('FD-24');
                       } catch {}
-                    }
-                    setScreenId('FD-24');
-                  } catch {}
-                }}
-              />
+                    }}
+                  />
+                </>
+              )}
             </View>
-          )}
+            );
+          })()}
 
           {/* ================================================================
               FD-24: PANEL — ADDED UNDER ASSIGNED FLOOR (US-24)
@@ -4580,11 +4660,52 @@ export default function MobileUserApp() {
           {screenId === 'FD-24' && renderFloorWisePanelView({ addedToast: true })}
 
           {/* ================================================================
-              FD-25: EDIT DEVICE (DROPDOWN + NAME + FLOOR + REMOVE) (US-25)
+              FD-25: EDIT DEVICE / OFFLINE READ-ONLY SENSOR DETAILS (US-25)
              ================================================================ */}
-          {screenId === 'FD-25' && (
+          {screenId === 'FD-25' && (() => {
+            const isPanelOfflineNow = Boolean(activePanel && (activePanel.status === 'Offline' || activePanel.is_online === false));
+            const isReadOnlySensorView = isPanelOfflineNow || sensorDetailReadOnly || currentDeviceRole === 'guest';
+            const liveSensor = sensors.find((s) => s.id === Number(selectedDeviceId)) || null;
+            const displayUid =
+              liveSensor?.sensor_uid ||
+              notifSensorPreview?.sensorUid ||
+              `${activePanel?.panel_uid || 'ASPNL000000'}-S01`;
+            const displayBattery =
+              liveSensor?.battery_percent ?? notifSensorPreview?.batteryPercent ?? 100;
+            const handleSensorBack = () => {
+              if (sensorDetailReturnScreen === 'FD-32') {
+                setSensorDetailReadOnly(false);
+                setNotifSensorPreview(null);
+                setScreenId('FD-32');
+                return;
+              }
+              setSensorDetailReadOnly(false);
+              setNotifSensorPreview(null);
+              setScreenId(isPanelOfflineNow ? (panels.length > 0 ? 'FD-15' : 'FD-08') : 'FD-19');
+            };
+            return (
             <View>
-              {renderTopBar('Edit Device', () => setScreenId('FD-19'))}
+              {renderTopBar(isReadOnlySensorView ? 'Sensor Details' : 'Edit Device', handleSensorBack)}
+
+              {isPanelOfflineNow && (
+                <View
+                  style={{
+                    borderRadius: 14,
+                    backgroundColor: C.redSoft,
+                    borderWidth: 1.4,
+                    borderColor: C.redBorder,
+                    padding: 12,
+                    marginBottom: 14,
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: C.red }}>
+                    🔴 Panel Offline — Read-Only View
+                  </Text>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 3 }}>
+                    Sensor details are read-only while {notifSensorPreview?.panelName || activePanel?.panel_name || 'this panel'} is offline. Live editing and adding sensors are unavailable.
+                  </Text>
+                </View>
+              )}
 
               <View
                 style={{
@@ -4614,15 +4735,13 @@ export default function MobileUserApp() {
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontSize: 16, fontWeight: '900', color: C.ink }}>
-                      {editDeviceName}
+                      {editDeviceName || liveSensor?.display_name || notifSensorPreview?.sensorName || 'Sensor'}
                     </Text>
                     <Text style={{ fontSize: 12, fontWeight: '700', color: C.blue, marginTop: 2 }}>
-                      ID:{' '}
-                      {sensors.find((s) => s.id === Number(selectedDeviceId))?.sensor_uid ||
-                        `${activePanel?.panel_uid || 'ASPNL000000'}-S01`}
+                      ID: {displayUid}
                     </Text>
                     <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 2 }}>
-                      {editFloorName} •{' '}
+                      {editFloorName || liveSensor?.floor_name || notifSensorPreview?.floorName || '1st Floor'} •{' '}
                       {editDeviceType === 'call'
                         ? 'Call Point'
                         : editDeviceType === 'gas'
@@ -4635,84 +4754,89 @@ export default function MobileUserApp() {
                   <Text style={{ fontSize: 11, fontWeight: '700', color: C.muted, marginBottom: 4 }}>
                     Battery
                   </Text>
-                  <ASBattery
-                    pct={
-                      sensors.find((s) => s.id === Number(selectedDeviceId))?.battery_percent ?? 100
-                    }
-                  />
+                  <ASBattery pct={displayBattery} />
                 </View>
               </View>
 
               <DeviceTypeDropdown
                 selectedType={editDeviceType}
                 onSelectType={setEditDeviceType}
+                disabled={isReadOnlySensorView}
               />
 
               <ASField
                 label="Device Name (Room / Area)"
-                required
+                required={!isReadOnlySensorView}
+                readOnly={isReadOnlySensorView}
                 maxLength={50}
                 value={editDeviceName}
                 onChangeText={setEditDeviceName}
-                error={Boolean(editDeviceName.trim() && hasEmojiClient(editDeviceName))}
-                focus
+                error={Boolean(!isReadOnlySensorView && editDeviceName.trim() && hasEmojiClient(editDeviceName))}
+                focus={!isReadOnlySensorView}
                 height={44}
               />
 
               <ASField
                 label="Assigned Floor"
-                required
+                required={!isReadOnlySensorView}
+                readOnly={isReadOnlySensorView}
                 maxLength={40}
                 value={editFloorName}
                 onChangeText={setEditFloorName}
                 placeholder="e.g. 1st Floor or Custom Floor"
-                error={Boolean(editFloorName.trim() && hasEmojiClient(editFloorName))}
+                error={Boolean(!isReadOnlySensorView && editFloorName.trim() && hasEmojiClient(editFloorName))}
                 height={44}
               />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
-                {['Ground Floor', '1st Floor', '2nd Floor', 'Basement', 'Rooftop'].map((fl) => (
-                  <ASChip
-                    key={fl}
-                    label={fl}
-                    active={editFloorName.toLowerCase() === fl.toLowerCase()}
-                    onPress={() => setEditFloorName(fl)}
-                  />
-                ))}
-              </View>
 
-              <View style={{ gap: 10 }}>
-                <ASButton
-                  label="Save Changes"
-                  tone="blue"
-                  disabled={!editDeviceName.trim() || !editFloorName.trim()}
-                  onPress={async () => {
-                    const dErr = validateCleanLabelClient(editDeviceName, 'Device Name', 60);
-                    if (dErr) { showToast(dErr, 'danger'); return; }
-                    const fErr = validateCleanLabelClient(editFloorName, 'Floor Name', 40);
-                    if (fErr) { showToast(fErr, 'danger'); return; }
-                    if (selectedDeviceId) {
-                      try {
-                        await apiRequest(`/sensors/${selectedDeviceId}`, 'PUT', {
-                          userId: currentUserId,
-                          roomName: editDeviceName.trim(),
-                          floorName: editFloorName.trim(),
-                          deviceType: editDeviceType,
-                        });
-                        showToast('Device updated');
-                        setScreenId('FD-19');
-                      } catch {}
-                    }
-                  }}
-                />
-                <ASButton
-                  label="Remove Device"
-                  tone="softRed"
-                  height={50}
-                  onPress={() => setScreenId('FD-26')}
-                />
-              </View>
+              {!isReadOnlySensorView && (
+                <>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
+                    {['Ground Floor', '1st Floor', '2nd Floor', 'Basement', 'Rooftop'].map((fl) => (
+                      <ASChip
+                        key={fl}
+                        label={fl}
+                        active={editFloorName.toLowerCase() === fl.toLowerCase()}
+                        onPress={() => setEditFloorName(fl)}
+                      />
+                    ))}
+                  </View>
+
+                  <View style={{ gap: 10 }}>
+                    <ASButton
+                      label="Save Changes"
+                      tone="blue"
+                      disabled={!editDeviceName.trim() || !editFloorName.trim()}
+                      onPress={async () => {
+                        const dErr = validateCleanLabelClient(editDeviceName, 'Device Name', 60);
+                        if (dErr) { showToast(dErr, 'danger'); return; }
+                        const fErr = validateCleanLabelClient(editFloorName, 'Floor Name', 40);
+                        if (fErr) { showToast(fErr, 'danger'); return; }
+                        if (selectedDeviceId) {
+                          try {
+                            await apiRequest(`/sensors/${selectedDeviceId}`, 'PUT', {
+                              userId: currentUserId,
+                              roomName: editDeviceName.trim(),
+                              floorName: editFloorName.trim(),
+                              deviceType: editDeviceType,
+                            });
+                            showToast('Device updated');
+                            handleSensorBack();
+                          } catch {}
+                        }
+                      }}
+                    />
+                    <ASButton
+                      label="Remove Device"
+                      tone="softRed"
+                      height={50}
+                      onPress={() => setScreenId('FD-26')}
+                    />
+                  </View>
+                </>
+              )}
             </View>
-          )}
+            );
+          })()}
 
           {/* ================================================================
               FD-26: REMOVE DEVICE CONFIRM (US-26)
@@ -5133,7 +5257,7 @@ export default function MobileUserApp() {
           {screenId === 'FD-31' && renderFloorWisePanelView({ lowBatt: true })}
 
           {/* ================================================================
-              FD-32: LIVE NOTIFICATION CENTER (Separate Unread / Read Tabs — No Delete)
+              FD-32: LIVE NOTIFICATION CENTER (Light Mode • Unread / Read Tabs • No Delete)
              ================================================================ */}
           {screenId === 'FD-32' && (() => {
             const unreadList = notifications.filter((n) => !n.is_read);
@@ -5145,31 +5269,33 @@ export default function MobileUserApp() {
                 `Notifications${unreadNotificationCount > 0 ? ` (${unreadNotificationCount})` : ''}`,
                 () => setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08'),
                 <TouchableOpacity
-                  onPress={() => setScreenId('FD-33')}
+                  onPress={() => {
+                    setHistoryReturnScreen('FD-32');
+                    setScreenId('FD-33');
+                  }}
                   style={{
-                    height: 34,
-                    paddingHorizontal: 12,
+                    height: 36,
+                    paddingHorizontal: 14,
                     borderRadius: 10,
-                    backgroundColor: '#334155',
-                    borderWidth: 1.2,
-                    borderColor: '#475569',
+                    backgroundColor: C.blueSoft,
+                    borderWidth: 1.3,
+                    borderColor: C.blueBorder,
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
                 >
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: C.white }}>History</Text>
-                </TouchableOpacity>,
-                true
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: C.blue }}>History</Text>
+                </TouchableOpacity>
               )}
 
-              {/* Separate Unread & Read Tab Switcher (UA-091 / UA-092) */}
+              {/* Separate Unread & Read Tab Switcher (Light Mode) */}
               <View
                 style={{
                   flexDirection: 'row',
-                  backgroundColor: 'rgba(15,23,42,0.75)',
+                  backgroundColor: C.cardAlt,
                   borderRadius: 14,
                   borderWidth: 1.2,
-                  borderColor: '#334155',
+                  borderColor: C.borderStrong,
                   padding: 4,
                   gap: 6,
                   marginBottom: 14,
@@ -5192,7 +5318,7 @@ export default function MobileUserApp() {
                     style={{
                       fontSize: 13.5,
                       fontWeight: '900',
-                      color: notifTab === 'unread' ? C.white : '#94A3B8',
+                      color: notifTab === 'unread' ? C.white : C.sub,
                     }}
                   >
                     Unread ({unreadList.length})
@@ -5215,7 +5341,7 @@ export default function MobileUserApp() {
                     style={{
                       fontSize: 13.5,
                       fontWeight: '900',
-                      color: notifTab === 'read' ? C.white : '#94A3B8',
+                      color: notifTab === 'read' ? C.white : C.sub,
                     }}
                   >
                     Read ({readList.length})
@@ -5233,7 +5359,7 @@ export default function MobileUserApp() {
                   gap: 10,
                 }}
               >
-                <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#93C5FD' }}>
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.sub }}>
                   {notifTab === 'unread'
                     ? unreadList.length > 0
                       ? `${unreadList.length} unread notification${unreadList.length === 1 ? '' : 's'}`
@@ -5256,11 +5382,19 @@ export default function MobileUserApp() {
                       paddingHorizontal: 12,
                       paddingVertical: 7,
                       borderRadius: 10,
-                      backgroundColor: unreadList.length > 0 ? C.blue : '#334155',
-                      opacity: unreadList.length > 0 ? 1 : 0.45,
+                      backgroundColor: unreadList.length > 0 ? C.blue : C.cardAlt,
+                      borderWidth: 1,
+                      borderColor: unreadList.length > 0 ? C.blue : C.border,
+                      opacity: unreadList.length > 0 ? 1 : 0.55,
                     }}
                   >
-                    <Text style={{ fontSize: 12, fontWeight: '800', color: C.white }}>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '800',
+                        color: unreadList.length > 0 ? C.white : C.muted,
+                      }}
+                    >
                       ✓ Mark All Read
                     </Text>
                   </TouchableOpacity>
@@ -5271,18 +5405,18 @@ export default function MobileUserApp() {
                 <View
                   style={{
                     borderRadius: 18,
-                    backgroundColor: 'rgba(255,255,255,0.08)',
-                    borderWidth: 1.2,
-                    borderColor: 'rgba(255,255,255,0.16)',
+                    backgroundColor: C.softBg,
+                    borderWidth: 1.4,
+                    borderColor: C.border,
                     padding: 28,
                     alignItems: 'center',
                   }}
                 >
                   <Text style={{ fontSize: 30, marginBottom: 8 }}>{notifTab === 'unread' ? '✅' : '📭'}</Text>
-                  <Text style={{ fontSize: 15.5, fontWeight: '800', color: C.white }}>
+                  <Text style={{ fontSize: 15.5, fontWeight: '800', color: C.ink }}>
                     {notifTab === 'unread' ? 'No Unread Notifications' : 'No Read Notifications Yet'}
                   </Text>
-                  <Text style={{ fontSize: 12.5, fontWeight: '600', color: '#CBD5E1', marginTop: 4, textAlign: 'center' }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '600', color: C.sub, marginTop: 4, textAlign: 'center' }}>
                     {notifTab === 'unread'
                       ? 'You are all caught up! New fire alarms, panel alerts, and sensor updates will appear here.'
                       : 'Notifications you have opened or marked as read will appear here for reference.'}
@@ -5291,12 +5425,13 @@ export default function MobileUserApp() {
               ) : (
                 displayedList.map((n) => {
                   const isRead = Boolean(n.is_read);
+                  const sev = n.severity || n.tone || 'info';
                   const toneCol =
-                    n.severity === 'critical' || n.severity === 'danger'
+                    sev === 'critical' || sev === 'danger'
                       ? C.red
-                      : n.severity === 'warning'
+                      : sev === 'warning'
                       ? C.amber
-                      : n.severity === 'safe'
+                      : sev === 'safe'
                       ? C.green
                       : C.blue;
                   return (
@@ -5315,15 +5450,84 @@ export default function MobileUserApp() {
                         if (n.panel_id) {
                           setSelectedPanelId(Number(n.panel_id));
                         }
+                        const targetPanel = n.panel_id
+                          ? panels.find((p) => Number(p.id) === Number(n.panel_id))
+                          : activePanel;
+                        const targetPanelOffline = Boolean(
+                          targetPanel && (targetPanel.status === 'Offline' || targetPanel.is_online === false)
+                        );
+                        let meta = n.meta && typeof n.meta === 'object' ? n.meta : {};
+                        if (!Object.keys(meta).length && n.meta_json) {
+                          try {
+                            meta = JSON.parse(n.meta_json);
+                          } catch {}
+                        }
+                        const isSensorNotif =
+                          ['FD-23', 'FD-25'].includes(n.target_screen) ||
+                          ['sensor_paired', 'sensor_edited', 'sensor_configured'].includes(n.event_type) ||
+                          Boolean(meta.sensorId);
+
+                        if (isSensorNotif) {
+                          const matchedSensor = meta.sensorId
+                            ? sensors.find((s) => Number(s.id) === Number(meta.sensorId))
+                            : null;
+                          const sId = meta.sensorId || matchedSensor?.id || null;
+                          if (sId) {
+                            setSelectedDeviceId(Number(sId));
+                            setNewlyPairedSensorId(Number(sId));
+                          }
+                          setEditDeviceName(
+                            matchedSensor?.display_name || meta.sensorName || 'Sensor'
+                          );
+                          setEditFloorName(
+                            matchedSensor?.floor_name || meta.floorName || 'Unassigned Floor'
+                          );
+                          setEditDeviceType(
+                            matchedSensor?.device_type || meta.deviceType || 'smoke'
+                          );
+                          setNotifSensorPreview({
+                            sensorUid: matchedSensor?.sensor_uid || meta.sensorUid || '',
+                            sensorName: matchedSensor?.display_name || meta.sensorName || 'Sensor',
+                            deviceType: matchedSensor?.device_type || meta.deviceType || 'smoke',
+                            floorName: matchedSensor?.floor_name || meta.floorName || 'Unassigned Floor',
+                            batteryPercent: matchedSensor?.battery_percent ?? meta.batteryPercent ?? 100,
+                            panelName: targetPanel?.panel_name || meta.panelName || 'Panel',
+                            panelUid: targetPanel?.panel_uid || meta.panelUid || n.panel_uid || '',
+                          });
+                          setSensorDetailReturnScreen('FD-32');
+                          if (targetPanelOffline) {
+                            // Strictly read-only Sensor Details while panel is offline; Back returns to FD-32
+                            setSensorDetailReadOnly(true);
+                            setScreenId('FD-25');
+                          } else {
+                            setSensorDetailReadOnly(false);
+                            if (n.target_screen === 'FD-23' && (!matchedSensor || matchedSensor.is_unnamed)) {
+                              setSetupDeviceName(matchedSensor?.display_name || '');
+                              setSetupFloorName(matchedSensor?.floor_name || meta.floorName || '1st Floor');
+                              setSetupDeviceType(matchedSensor?.device_type || meta.deviceType || 'smoke');
+                              setScreenId('FD-23');
+                            } else {
+                              setScreenId('FD-25');
+                            }
+                          }
+                          return;
+                        }
+
+                        if (n.target_screen === 'FD-19' && targetPanelOffline) {
+                          setSensorDetailReturnScreen('FD-32');
+                          setScreenId('FD-13');
+                          return;
+                        }
+
                         if (n.target_screen) {
                           setScreenId(n.target_screen);
                         }
                       }}
                       style={{
-                        borderRadius: 18,
-                        backgroundColor: isRead ? 'rgba(255,255,255,0.88)' : C.white,
-                        borderWidth: isRead ? 1 : 2.2,
-                        borderColor: isRead ? 'rgba(255,255,255,0.2)' : toneCol,
+                        borderRadius: 16,
+                        backgroundColor: isRead ? C.softBg : C.white,
+                        borderWidth: isRead ? 1.2 : 2,
+                        borderColor: isRead ? C.border : toneCol,
                         padding: 14,
                         marginBottom: 10,
                       }}
@@ -5344,12 +5548,12 @@ export default function MobileUserApp() {
                                 width: 9,
                                 height: 9,
                                 borderRadius: 4.5,
-                                backgroundColor: C.blue,
+                                backgroundColor: toneCol,
                               }}
                             />
                           )}
                           <AlertShepherdLogo size={18} />
-                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: isRead ? C.muted : C.blue }}>
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: isRead ? C.muted : toneCol }}>
                             {isRead ? 'READ' : 'UNREAD'}
                           </Text>
                         </View>
@@ -5357,10 +5561,10 @@ export default function MobileUserApp() {
                           {n.created_pkt || ''}
                         </Text>
                       </View>
-                      <Text style={{ fontSize: 14.5, fontWeight: isRead ? '700' : '900', color: isRead ? C.sub : toneCol }}>
+                      <Text style={{ fontSize: 14.5, fontWeight: isRead ? '700' : '900', color: isRead ? C.ink : toneCol }}>
                         {n.title}
                       </Text>
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: C.sub, marginTop: 3 }}>
+                      <Text style={{ fontSize: 12.5, fontWeight: '600', color: C.sub, marginTop: 3, lineHeight: 18 }}>
                         {n.body}
                       </Text>
                     </TouchableOpacity>
@@ -5377,7 +5581,7 @@ export default function MobileUserApp() {
           {screenId === 'FD-33' && (
             <View>
               {renderTopBar('History', () =>
-                setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08')
+                setScreenId(historyReturnScreen || 'FD-32')
               )}
 
               <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16 }}>
@@ -5626,7 +5830,10 @@ export default function MobileUserApp() {
                   icon: '🕒',
                   label: 'Event History & Logs',
                   right: '',
-                  target: 'FD-33',
+                  onPress: () => {
+                    setHistoryReturnScreen('FD-34');
+                    setScreenId('FD-33');
+                  },
                 },
                 {
                   icon: '🔔',
