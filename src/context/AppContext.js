@@ -348,14 +348,16 @@ export function AppProvider({ children }) {
   }, []);
 
   const isFetchingRef = useRef(false);
+  const fetchSeqRef = useRef(0);
 
-  const fetchAllData = useCallback(async (uid = currentUserId, pid = selectedPanelId) => {
+  const fetchAllData = useCallback(async (uid = currentUserId, pid = selectedPanelId, force = false) => {
     if (simulatedNoInternet) {
       setServerConnected(false);
       return;
     }
-    if (isFetchingRef.current) return;
+    if (!force && isFetchingRef.current) return;
     isFetchingRef.current = true;
+    const reqSeq = ++fetchSeqRef.current;
     try {
       if (Platform.OS === 'web') {
         const requests = [fetchWithTimeout(`${apiBase}/admin/bootstrap`, {}, 4500)];
@@ -371,9 +373,9 @@ export function AppProvider({ children }) {
         }
         if (mobRes && mobRes.ok) {
           const mJson = await mobRes.json();
-          setMobileData(mJson);
+          if (reqSeq === fetchSeqRef.current) setMobileData(mJson);
         } else if (!uid) {
-          setMobileData(null);
+          if (reqSeq === fetchSeqRef.current) setMobileData(null);
         }
         setServerConnected(true);
       } else {
@@ -386,7 +388,7 @@ export function AppProvider({ children }) {
           );
           if (mobRes.ok) {
             const mJson = await mobRes.json();
-            setMobileData(mJson);
+            if (reqSeq === fetchSeqRef.current) setMobileData(mJson);
             setServerConnected(true);
             return mJson;
           }
@@ -394,7 +396,7 @@ export function AppProvider({ children }) {
           return null;
         } else {
           const hRes = await fetchWithTimeout(`${apiBase}/health`, {}, 6000);
-          setMobileData(null);
+          if (reqSeq === fetchSeqRef.current) setMobileData(null);
           setServerConnected(hRes.ok);
           return null;
         }
@@ -403,14 +405,16 @@ export function AppProvider({ children }) {
       setServerConnected(false);
       return null;
     } finally {
-      isFetchingRef.current = false;
+      if (reqSeq === fetchSeqRef.current) {
+        isFetchingRef.current = false;
+      }
     }
   }, [apiBase, currentUserId, selectedPanelId, simulatedNoInternet]);
 
   useEffect(() => {
-    fetchAllData(currentUserId, selectedPanelId);
+    fetchAllData(currentUserId, selectedPanelId, true);
     const interval = setInterval(() => {
-      fetchAllData(currentUserId, selectedPanelId);
+      fetchAllData(currentUserId, selectedPanelId, false);
     }, POLL_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [fetchAllData, currentUserId, selectedPanelId]);
@@ -557,7 +561,8 @@ export function AppProvider({ children }) {
     wsConnected,
     lastWsEvent,
     sendWsCommand,
-    refreshData: () => fetchAllData(currentUserId, selectedPanelId),
+    refreshData: (uidOverride, pidOverride, force = false) =>
+      fetchAllData(uidOverride ?? currentUserId, pidOverride ?? selectedPanelId, force),
     apiRequest,
     playEmergencyTone,
   };

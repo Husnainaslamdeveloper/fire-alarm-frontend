@@ -1009,7 +1009,8 @@ export default function MobileUserApp() {
 
   // Floor & Device states (FD-19..FD-28)
   const [floorFilter, setFloorFilter] = useState('All');
-  const [devicePairTimer, setDevicePairTimer] = useState(59);
+  const [devicePairTimer, setDevicePairTimer] = useState(60);
+  const [pairingCmdWaitSeconds, setPairingCmdWaitSeconds] = useState(30);
   const [setupDeviceType, setSetupDeviceType] = useState('smoke');
   const [setupFloorName, setSetupFloorName] = useState('1st Floor');
   const [setupDeviceName, setSetupDeviceName] = useState('');
@@ -1071,8 +1072,35 @@ export default function MobileUserApp() {
     if (!panels.length) return null;
     return panels.find((p) => p.id === Number(selectedPanelId)) || mobileData?.activePanel || panels[0];
   }, [panels, selectedPanelId, mobileData?.activePanel]);
-  const floors = mobileData?.floors || [];
-  const sensors = mobileData?.sensors || [];
+  const hasAllScopedData = Array.isArray(mobileData?.allSensors) && Array.isArray(mobileData?.allFloors);
+  const isPanelDataReady = Boolean(
+    activePanel &&
+    (hasAllScopedData || Number(mobileData?.activePanel?.id) === Number(activePanel.id))
+  );
+  const floors = useMemo(() => {
+    if (!activePanel) return [];
+    if (Array.isArray(mobileData?.allFloors)) {
+      return mobileData.allFloors.filter((f) => Number(f.panel_id) === Number(activePanel.id));
+    }
+    if (Number(mobileData?.activePanel?.id) === Number(activePanel.id)) {
+      return mobileData?.floors || [];
+    }
+    return [];
+  }, [activePanel?.id, mobileData?.allFloors, mobileData?.activePanel?.id, mobileData?.floors]);
+  const allPanelSensors = useMemo(() => {
+    if (!activePanel) return [];
+    if (Array.isArray(mobileData?.allSensors)) {
+      return mobileData.allSensors.filter((s) => Number(s.panel_id) === Number(activePanel.id));
+    }
+    if (Number(mobileData?.activePanel?.id) === Number(activePanel.id)) {
+      return mobileData?.sensors || [];
+    }
+    return [];
+  }, [activePanel?.id, mobileData?.allSensors, mobileData?.activePanel?.id, mobileData?.sensors]);
+  // Only saved sensors (with a confirmed room_name) appear in panel sensor lists & counts (Issue #1)
+  const sensors = useMemo(() => {
+    return allPanelSensors.filter((s) => !s.is_unnamed && s.room_name && String(s.room_name).trim().length > 0);
+  }, [allPanelSensors]);
   const panelMembers = mobileData?.panelMembers || [];
   const activeIncident = mobileData?.activeIncident || null;
   const history = mobileData?.history || [];
@@ -1164,14 +1192,86 @@ export default function MobileUserApp() {
   // REAL-TIME LIVE MONITORING SYNC (Fire Alarm, Panel Offline/Online, Low Batt)
   // ==========================================================================
   const lastIncidentIdRef = useRef(null);
-  const lastPanelStatusRef = useRef(null);
+  const panelStatusMapRef = useRef(new Map());
+  const lastBannerNotifIdRef = useRef(0);
+  const reopenedBannerCheckedRef = useRef(false);
   const sensorCountBeforePairRef = useRef(0);
 
+  // Auto-dismiss Panel Offline / Online & non-emergency in-app banners after 10 seconds (Issue #6)
   useEffect(() => {
-    if (!currentUserId || !activePanel) return;
+    if (!activePushBanner) return;
+    if (activePushBanner.code === 'N-01' || activePushBanner.code === 'N-02') return;
+    const t = setTimeout(() => {
+      setActivePushBanner((cur) => (cur === activePushBanner ? null : cur));
+    }, 10000);
+    return () => clearTimeout(t);
+  }, [activePushBanner]);
+
+  // Reset banner tracking cleanly when user logs out / switches account
+  useEffect(() => {
+    if (!currentUserId) {
+      panelStatusMapRef.current = new Map();
+      reopenedBannerCheckedRef.current = false;
+      lastBannerNotifIdRef.current = 0;
+    }
+  }, [currentUserId]);
+
+  // Show missed Panel Offline / Online banner once on app reopen after being closed/backgrounded (Issue #6)
+  useEffect(() => {
+    if (!currentUserId || !sessionReady || !notifications.length) return;
+    let cancelled = false;
+    (async () => {
+      if (!reopenedBannerCheckedRef.current) {
+        reopenedBannerCheckedRef.current = true;
+        const saved = (await loadSavedSession()) || {};
+        const savedLastId = Number(saved.lastBannerNotifId || 0);
+        if (savedLastId > lastBannerNotifIdRef.current) {
+          lastBannerNotifIdRef.current = savedLastId;
+        }
+      }
+      if (cancelled) return;
+      const latestStatusNotif = notifications.find(
+        (n) => !n.is_read && (n.event_type === 'panel_offline' || n.event_type === 'panel_online')
+      );
+      if (latestStatusNotif && Number(latestStatusNotif.id) > lastBannerNotifIdRef.current) {
+        lastBannerNotifIdRef.current = Number(latestStatusNotif.id);
+        saveSessionToDisk(currentUserId, activePanel?.id || null, {
+          lastBannerNotifId: Number(latestStatusNotif.id),
+        });
+        const isOff = latestStatusNotif.event_type === 'panel_offline';
+        setActivePushBanner({
+          code: isOff ? 'N-04' : 'N-05',
+          title: latestStatusNotif.title || (isOff ? 'Panel Offline' : 'Panel Back Online'),
+          body: latestStatusNotif.body || (isOff ? 'Panel disconnected from Wi-Fi' : 'Panel reconnected to Wi-Fi'),
+          tone: isOff ? 'danger' : 'safe',
+          targetScreen: isOff ? 'FD-13' : 'FD-15',
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserId, sessionReady, notifications]);
+
+  // Re-check for missed status notifications whenever the app returns from background to foreground (Issue #6)
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && currentUserId) {
+        refreshData(currentUserId, selectedPanelId, true);
+      }
+    });
+    return () => {
+      if (sub && typeof sub.remove === 'function') sub.remove();
+    };
+  }, [currentUserId, selectedPanelId]);
+
+  useEffect(() => {
+    if (!currentUserId) return;
 
     // 1. Live Fire Alarm / Call Point Triggered (N-01 / N-02 -> Auto-open FD-29 & Activate Mobile Siren)
     if (
+      activePanel &&
       activeIncident &&
       !activeIncident.siren_silenced &&
       !silencedIncidentIdsRef.current.has(activeIncident.id)
@@ -1193,28 +1293,32 @@ export default function MobileUserApp() {
       if (sirenPlaying && screenId !== 'FD-39') setSirenPlaying(false);
     }
 
-    // 2. Live Panel Offline / Back Online Detection (N-04 / N-05 -> FD-13)
-    if (lastPanelStatusRef.current && lastPanelStatusRef.current !== activePanel.status) {
-      if (activePanel.status === 'Offline') {
-        setActivePushBanner({
-          code: 'N-04',
-          title: `Panel Offline — ${activePanel.panel_name}`,
-          body: 'Panel disconnected from Wi-Fi (red LED blinks every 10s)',
-          tone: 'danger',
-          targetScreen: 'FD-13',
-        });
-      } else if (lastPanelStatusRef.current === 'Offline' && activePanel.status === 'Working') {
-        setActivePushBanner({
-          code: 'N-05',
-          title: 'Panel Back Online',
-          body: `${activePanel.panel_name} panel reconnected to Wi-Fi`,
-          tone: 'safe',
-          targetScreen: 'FD-15',
-        });
+    // 2. Per-Panel Live Offline / Back Online Detection (Keyed strictly by panel.id so switching panels NEVER triggers false banners — Issue #6)
+    const statusMap = panelStatusMapRef.current;
+    for (const p of panels) {
+      const prevStatus = statusMap.get(p.id);
+      if (prevStatus && prevStatus !== p.status) {
+        if (p.status === 'Offline') {
+          setActivePushBanner({
+            code: 'N-04',
+            title: `Panel Offline — ${p.panel_name}`,
+            body: 'Panel disconnected from Wi-Fi (red LED blinks every 10s)',
+            tone: 'danger',
+            targetScreen: 'FD-13',
+          });
+        } else if (prevStatus === 'Offline' && p.status === 'Working') {
+          setActivePushBanner({
+            code: 'N-05',
+            title: 'Panel Back Online',
+            body: `${p.panel_name} panel reconnected to Wi-Fi`,
+            tone: 'safe',
+            targetScreen: 'FD-15',
+          });
+        }
       }
+      statusMap.set(p.id, p.status);
     }
-    lastPanelStatusRef.current = activePanel.status;
-  }, [currentUserId, activePanel?.id, activePanel?.status, activeIncident?.id, activeIncident?.siren_silenced]);
+  }, [currentUserId, panels, activePanel?.id, activeIncident?.id, activeIncident?.siren_silenced]);
 
   // ==========================================================================
   // INSTANT WEBSOCKET EVENT HANDLER (Panel <-> Server <-> Mobile App < 100ms)
@@ -1292,6 +1396,15 @@ export default function MobileUserApp() {
     } else if (ev === 'PAIRING_TIMEOUT' && screenId === 'FD-20') {
       setPanelListening(false);
       setScreenId('FD-21');
+    } else if (ev === 'SENSOR_PAIR_REJECTED') {
+      setPanelListening(false);
+      showToast(
+        lastWsEvent.message || 'Sensor pairing blocked: this sensor is already paired.',
+        'danger'
+      );
+      if (screenId === 'FD-20') {
+        setScreenId('FD-19');
+      }
     } else if (ev === 'SENSOR_PAIRED') {
       setPanelListening(false);
       if (lastWsEvent.sensor_id) setNewlyPairedSensorId(lastWsEvent.sensor_id);
@@ -1384,6 +1497,9 @@ export default function MobileUserApp() {
         setScreenId('FD-30');
       }
     } else if (ev === 'PANEL_OFFLINE') {
+      if (lastWsEvent.panel_db_id) {
+        panelStatusMapRef.current.set(Number(lastWsEvent.panel_db_id), 'Offline');
+      }
       refreshData();
       const offTitle = `🔴 Panel Offline — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'}`;
       const offBody = 'Panel disconnected from power or Wi-Fi (red LED blinks every 10s)';
@@ -1403,6 +1519,9 @@ export default function MobileUserApp() {
         });
       }
     } else if (ev === 'PANEL_ONLINE') {
+      if (lastWsEvent.panel_db_id) {
+        panelStatusMapRef.current.set(Number(lastWsEvent.panel_db_id), 'Working');
+      }
       refreshData();
       const onTitle = '🟢 Panel Back Online';
       const onBody = `${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} panel reconnected to Wi-Fi`;
@@ -1445,16 +1564,18 @@ export default function MobileUserApp() {
 
   // 3. Live Device Pairing Detection during FD-20 (60s Timer — REST fallback)
   useEffect(() => {
-    if (screenId === 'FD-20' && sensors.length > sensorCountBeforePairRef.current) {
-      const newest = sensors.find((s) => s.is_unnamed) || sensors[sensors.length - 1];
+    if (screenId === 'FD-20' && allPanelSensors.length > sensorCountBeforePairRef.current) {
+      const newest = allPanelSensors.find((s) => s.is_unnamed) || allPanelSensors[allPanelSensors.length - 1];
       if (newest?.id && !newlyPairedSensorId) {
         setNewlyPairedSensorId(newest.id);
       }
+      setPanelListening(false);
       setScreenId('FD-22');
     }
-  }, [screenId, sensors, newlyPairedSensorId]);
+  }, [screenId, allPanelSensors, newlyPairedSensorId]);
 
-  // 60-Second Countdown Timers for FD-07 (OTP), FD-12 (Panel Pairing), FD-20 (Device Pairing)
+  // 60-Second Countdown Timers for FD-07 (OTP), FD-12 (Panel Pairing), FD-20 (Device Pairing — Issue #7)
+  // In FD-20, the 60s countdown starts ONLY AFTER panelListening === true (confirmed PAIRING_MODE_ACTIVE)
   useEffect(() => {
     const timer = setInterval(() => {
       setOtpSeconds((s) => (s > 0 ? s - 1 : 0));
@@ -1468,17 +1589,28 @@ export default function MobileUserApp() {
         });
       }
       if (screenId === 'FD-20') {
-        setDevicePairTimer((s) => {
-          if (s <= 1) {
-            setScreenId('FD-21');
-            return 0;
-          }
-          return s - 1;
-        });
+        if (panelListening) {
+          setDevicePairTimer((s) => {
+            if (s <= 1) {
+              setPanelListening(false);
+              setScreenId('FD-21');
+              return 0;
+            }
+            return s - 1;
+          });
+        } else {
+          setPairingCmdWaitSeconds((w) => {
+            if (w <= 1) {
+              setScreenId('FD-21');
+              return 0;
+            }
+            return w - 1;
+          });
+        }
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [screenId]);
+  }, [screenId, panelListening]);
 
   // FD-12 Real Backend Hardware Panel Verification during 60s Panel Pairing Countdown
   // Polls every 2.5 seconds during the 60s timer and ONLY moves to FD-14 (Paired!) when physical hardware is connected
@@ -1936,7 +2068,7 @@ export default function MobileUserApp() {
             )
           )}
 
-          {/* Live Hardware Panel Connectivity Status Pill */}
+          {/* Live Hardware Panel Connectivity Status Pill + Panel Details (ID, Addr, Floors & Devices — Issue #9) */}
           {activePanel && (
             <View
               style={{
@@ -1952,38 +2084,41 @@ export default function MobileUserApp() {
                   activePanel.status === 'In Alarm' || activePanel.status === 'Offline'
                     ? C.redBorder
                     : C.greenBorder,
-                paddingVertical: 8,
+                paddingVertical: 9,
                 paddingHorizontal: 12,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
                 marginBottom: 12,
               }}
             >
-              <Text
-                numberOfLines={1}
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: '800',
-                  color:
-                    activePanel.status === 'In Alarm' || activePanel.status === 'Offline'
-                      ? C.red
-                      : C.green,
-                  flex: 1,
-                }}
-              >
-                {activePanel.status === 'In Alarm'
-                  ? `🔥 Panel In Alarm • ${activePanel.panel_uid}`
-                  : activePanel.status === 'Offline'
-                  ? `🔴 Panel Offline • Power Off / No Wi-Fi`
-                  : `🟢 Panel Online • ${activePanel.panel_uid}`}
-              </Text>
-              {activePanel.main_address ? (
-                <Text style={{ fontSize: 11, fontWeight: '700', color: C.sub, flexShrink: 0 }}>
-                  Addr {activePanel.main_address}
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: '800',
+                    color:
+                      activePanel.status === 'In Alarm' || activePanel.status === 'Offline'
+                        ? C.red
+                        : C.green,
+                    flex: 1,
+                  }}
+                >
+                  {activePanel.status === 'In Alarm'
+                    ? `🔥 Panel In Alarm • ${activePanel.panel_uid}`
+                    : activePanel.status === 'Offline'
+                    ? `🔴 Panel Offline • ${activePanel.panel_uid}`
+                    : `🟢 Panel Online • ${activePanel.panel_uid}`}
                 </Text>
-              ) : null}
+                {activePanel.main_address ? (
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: C.sub, flexShrink: 0 }}>
+                    Addr {activePanel.main_address}
+                  </Text>
+                ) : null}
+              </View>
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginTop: 4 }}>
+                {activePanel.city || user?.city || 'Lahore'} • {floorGroups.length}{' '}
+                {floorGroups.length === 1 ? 'Floor' : 'Floors'} • {totalDevices}{' '}
+                {totalDevices === 1 ? 'Device' : 'Devices'}
+              </Text>
             </View>
           )}
 
@@ -2061,8 +2196,26 @@ export default function MobileUserApp() {
             </ScrollView>
           )}
 
-          {/* Empty Devices State when a Newly Linked Panel has 0 Sensors yet */}
-          {floorGroups.length === 0 ? (
+          {/* Loading / Empty Devices State (Strictly scoped to activePanel.id — Issue #5) */}
+          {!isPanelDataReady ? (
+            <View
+              style={{
+                borderRadius: 18,
+                backgroundColor: C.softBg,
+                borderWidth: 1.4,
+                borderColor: C.border,
+                paddingVertical: 42,
+                paddingHorizontal: 20,
+                alignItems: 'center',
+                marginVertical: 20,
+              }}
+            >
+              <ActivityIndicator size="large" color={C.blue} />
+              <Text style={{ fontSize: 14.5, fontWeight: '800', color: C.ink, marginTop: 12 }}>
+                Loading panel devices…
+              </Text>
+            </View>
+          ) : floorGroups.length === 0 ? (
             <View
               style={{
                 borderRadius: 18,
@@ -2237,10 +2390,12 @@ export default function MobileUserApp() {
                 if (!activePanel?.id) return;
                 try {
                   setPanelListening(false);
+                  setDevicePairTimer(60);
+                  setPairingCmdWaitSeconds(30);
+                  sensorCountBeforePairRef.current = allPanelSensors.length;
                   const res = await apiRequest(`/panels/${activePanel.id}/pairing-mode`, 'POST', {});
-                  setPanelListening(Boolean(res?.panelListening || res?.panelConnected));
-                  sensorCountBeforePairRef.current = sensors.length;
-                  setDevicePairTimer(59);
+                  // Start 60s countdown ONLY once panel actually confirms PAIRING_MODE_ACTIVE (Issue #7)
+                  setPanelListening(Boolean(res?.panelListening));
                   setScreenId('FD-20');
                 } catch {}
               }}
@@ -2295,9 +2450,15 @@ export default function MobileUserApp() {
               return;
             }
             if (parsedQr?.kind === 'panel_id' && parsedQr.panelId) {
-              setManualPanelId(parsedQr.panelId);
+              const cleanQrUid = String(parsedQr.panelId).trim().toUpperCase();
+              if (panels.some((p) => String(p.panel_uid || '').toUpperCase() === cleanQrUid)) {
+                showToast(`Panel ${cleanQrUid} is already added to your account.`, 'danger');
+                setScreenId('FD-15');
+                return;
+              }
+              setManualPanelId(cleanQrUid);
               setPanelPairTimer(59);
-              showToast(`QR Scanned: ${parsedQr.panelId}`);
+              showToast(`QR Scanned: ${cleanQrUid}`);
               setScreenId('FD-12');
             }
           }}
@@ -3471,6 +3632,12 @@ export default function MobileUserApp() {
                 tone="blue"
                 disabled={!manualPanelId.trim()}
                 onPress={() => {
+                  const cleanId = manualPanelId.trim().toUpperCase();
+                  if (panels.some((p) => String(p.panel_uid || '').toUpperCase() === cleanId)) {
+                    showToast(`Panel ${cleanId} is already added to your account.`, 'danger');
+                    return;
+                  }
+                  setManualPanelId(cleanId);
                   setPanelPairTimer(59);
                   setScreenId('FD-12');
                 }}
@@ -3782,6 +3949,9 @@ export default function MobileUserApp() {
                       onPress={() => {
                         setSelectedPanelId(p.id);
                         setFloorFilter('All');
+                        setLastAddedDevice(null);
+                        setNewlyPairedSensorId(null);
+                        refreshData(currentUserId, p.id, true);
                         if (isOffline) {
                           setScreenId('FD-13');
                         } else if (pRole === 'guest') {
@@ -3838,23 +4008,19 @@ export default function MobileUserApp() {
                             <ASBadge label={statusLabel} tone={statusTone} />
                             <ASBadge label={roleLabel} tone={roleTone} />
                           </View>
-                          <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.blue, marginTop: 4 }}>
-                            {p.panel_uid} • {pCity} • {fCnt} {fCnt === 1 ? 'Floor' : 'Floors'} • {sCnt}{' '}
-                            {sCnt === 1 ? 'Device' : 'Devices'}
-                          </Text>
                           <Text
                             style={{
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: '700',
                               color: isOffline ? C.red : C.sub,
-                              marginTop: 5,
+                              marginTop: 6,
                             }}
                           >
                             {isOffline
-                              ? 'Panel Powered Off / No Wi-Fi • Press & Hold: Settings'
+                              ? 'Panel Powered Off / No Wi-Fi • Hold for Settings'
                               : pRole === 'primary'
-                              ? '1 Tap: View Sensors • Press & Hold: Panel Settings'
-                              : `Primary Owner: ${p.primary_owner_name || p.primary_owner_email || 'Owner'}`}
+                              ? `${pCity} • Tap to open panel • Hold for settings`
+                              : `${pCity} • Primary Owner: ${p.primary_owner_name || p.primary_owner_email || 'Owner'}`}
                           </Text>
                         </View>
                       </View>
@@ -4283,17 +4449,28 @@ export default function MobileUserApp() {
 
                 <View style={styles.timerCircleOuter}>
                   <View style={styles.timerCircleRing}>
-                    <Text style={{ fontSize: 36, fontWeight: '900', color: C.blue }}>
-                      00:{String(devicePairTimer).padStart(2, '0')}
-                    </Text>
-                    <Text style={{ fontSize: 13.5, fontWeight: '800', color: C.sub, marginTop: 2 }}>
-                      60s Timer
-                    </Text>
+                    {panelListening ? (
+                      <>
+                        <Text style={{ fontSize: 36, fontWeight: '900', color: C.blue }}>
+                          00:{String(devicePairTimer).padStart(2, '0')}
+                        </Text>
+                        <Text style={{ fontSize: 13.5, fontWeight: '800', color: C.sub, marginTop: 2 }}>
+                          60s Timer
+                        </Text>
+                      </>
+                    ) : (
+                      <>
+                        <ActivityIndicator size="large" color={C.blue} />
+                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: C.blue, marginTop: 10 }}>
+                          Sending RF…
+                        </Text>
+                      </>
+                    )}
                   </View>
                 </View>
 
                 <Text style={{ fontSize: 22, fontWeight: '900', color: C.ink, marginTop: 18 }}>
-                  Press the button
+                  {panelListening ? 'Press the button' : 'Connecting to Panel…'}
                 </Text>
                 <Text
                   style={{
@@ -4305,7 +4482,9 @@ export default function MobileUserApp() {
                     textAlign: 'center',
                   }}
                 >
-                  on your Smoke Sensor, Gas Sensor or Call Point
+                  {panelListening
+                    ? 'on your Smoke Sensor, Gas Sensor or Call Point'
+                    : 'Waiting for panel to confirm RF pairing mode…'}
                 </Text>
                 <ASBadge
                   label={
@@ -4364,9 +4543,12 @@ export default function MobileUserApp() {
                   onPress={async () => {
                     if (!activePanel?.id) return;
                     try {
-                      await apiRequest(`/panels/${activePanel.id}/pairing-mode`, 'POST', {});
-                      sensorCountBeforePairRef.current = sensors.length;
-                      setDevicePairTimer(59);
+                      setPanelListening(false);
+                      setDevicePairTimer(60);
+                      setPairingCmdWaitSeconds(30);
+                      sensorCountBeforePairRef.current = allPanelSensors.length;
+                      const res = await apiRequest(`/panels/${activePanel.id}/pairing-mode`, 'POST', {});
+                      setPanelListening(Boolean(res?.panelListening));
                       setScreenId('FD-20');
                     } catch {}
                   }}
@@ -4428,12 +4610,31 @@ export default function MobileUserApp() {
           {screenId === 'FD-23' && (() => {
             const isPanelOfflineNow = Boolean(activePanel && (activePanel.status === 'Offline' || activePanel.is_online === false));
             const isSetupLocked = isPanelOfflineNow || sensorDetailReadOnly;
-            const handleSetupBack = () => {
+            const pendingDraftSensor =
+              allPanelSensors.find((s) => s.id === newlyPairedSensorId) ||
+              allPanelSensors.find((s) => s.is_unnamed) ||
+              null;
+            const handleSetupBack = async () => {
               if (sensorDetailReturnScreen === 'FD-32') {
                 setSensorDetailReadOnly(false);
                 setNotifSensorPreview(null);
                 setScreenId('FD-32');
                 return;
+              }
+              // Issue #1: Leaving Device Setup via Back without clicking "Save Device" must NOT save an "Unassigned" sensor
+              if (
+                !isSetupLocked &&
+                pendingDraftSensor &&
+                (pendingDraftSensor.is_unnamed || !pendingDraftSensor.room_name || !String(pendingDraftSensor.room_name).trim())
+              ) {
+                try {
+                  await apiRequest(`/sensors/${pendingDraftSensor.id}`, 'DELETE', {
+                    userId: currentUserId,
+                    discard: true,
+                  });
+                } catch {}
+                setNewlyPairedSensorId(null);
+                showToast('Sensor setup cancelled — device was not saved', 'danger');
               }
               setScreenId(isPanelOfflineNow ? (panels.length > 0 ? 'FD-15' : 'FD-08') : 'FD-19');
             };
@@ -4463,9 +4664,8 @@ export default function MobileUserApp() {
 
               {(() => {
                 const targetSensor =
-                  sensors.find((s) => s.id === newlyPairedSensorId) ||
-                  sensors.find((s) => s.is_unnamed) ||
-                  sensors[sensors.length - 1] ||
+                  pendingDraftSensor ||
+                  allPanelSensors[allPanelSensors.length - 1] ||
                   null;
                 return targetSensor ? (
                   <View
@@ -4613,8 +4813,8 @@ export default function MobileUserApp() {
                       try {
                         const targetSensorId =
                           newlyPairedSensorId ||
-                          sensors.find((s) => s.is_unnamed)?.id ||
-                          sensors[sensors.length - 1]?.id ||
+                          allPanelSensors.find((s) => s.is_unnamed)?.id ||
+                          allPanelSensors[allPanelSensors.length - 1]?.id ||
                           null;
                         if (!targetSensorId) {
                           showToast('No hardware sensor detected yet. Press the physical sensor button first.', 'danger');
