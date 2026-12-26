@@ -6,7 +6,7 @@
 // • Real-time live monitoring sync with Backend & Web Admin Console
 // ============================================================================
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, createContext, useContext } from 'react';
 import {
   View,
   Text,
@@ -19,6 +19,7 @@ import {
   StatusBar,
   Image,
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   AppState,
   BackHandler,
@@ -358,6 +359,8 @@ function validateCleanLabelClient(value, fieldLabel, maxLen = 60) {
   return null;
 }
 
+const KeyboardFocusContext = createContext(null);
+
 function ASField({
   label,
   value,
@@ -377,10 +380,12 @@ function ASField({
   autoCapitalize = 'sentences',
   style = null,
 }) {
+  const onFieldFocus = useContext(KeyboardFocusContext);
+  const fieldContainerRef = useRef(null);
   const bd = error ? C.red : focus ? C.blue : C.borderStrong;
   const bg = readOnly ? C.cardAlt : C.white;
   return (
-    <View style={[{ marginBottom: 12 }, style]}>
+    <View ref={fieldContainerRef} collapsable={false} style={[{ marginBottom: 12 }, style]}>
       {label ? (
         <Text style={{ fontSize: 11.5, fontWeight: '700', color: C.sub, marginBottom: 5, marginLeft: 2 }}>
           {label}
@@ -417,6 +422,11 @@ function ASField({
           maxLength={maxLength}
           keyboardType={keyboardType}
           autoCapitalize={autoCapitalize}
+          onFocus={() => {
+            if (typeof onFieldFocus === 'function') {
+              onFieldFocus(fieldContainerRef.current);
+            }
+          }}
         />
         {rightText ? (
           <TouchableOpacity disabled={!onRightPress} onPress={onRightPress}>
@@ -1028,7 +1038,124 @@ export default function MobileUserApp() {
   const [selfTestSessionIds, setSelfTestSessionIds] = useState([]);
   const [lastTestTotal, setLastTestTotal] = useState(0);
   const selfTestStartedAtRef = useRef(0);
-  const silencedIncidentIdsRef = useRef(new Set());
+  // Track exact silenced trigger keys ("incidentId:raisedAt") so silencing NEVER permanently blocks future re-triggers (Issue #3)
+  const silencedTriggerKeysRef = useRef(new Set());
+  const [alarmOverlayIncident, setAlarmOverlayIncident] = useState(null);
+  const [lastSilencedSummary, setLastSilencedSummary] = useState(null);
+
+  // Global keyboard height & ScrollView auto-scroll so keyboard NEVER covers inputs on any screen (Issue #8)
+  const mainScrollRef = useRef(null);
+  const scrollOffsetYRef = useRef(0);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const showEv = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEv = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const s1 = Keyboard.addListener(showEv, (e) => {
+      setKeyboardHeight(Math.max(0, Math.round(e?.endCoordinates?.height || 0)));
+    });
+    const s2 = Keyboard.addListener(hideEv, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      if (s1 && typeof s1.remove === 'function') s1.remove();
+      if (s2 && typeof s2.remove === 'function') s2.remove();
+    };
+  }, []);
+
+  const handleFieldFocus = (fieldNode) => {
+    if (Platform.OS === 'web' || !fieldNode || typeof fieldNode.measureInWindow !== 'function') return;
+    setTimeout(() => {
+      try {
+        fieldNode.measureInWindow((_x, y, _w, h) => {
+          const kbH = keyboardHeight || Math.round(winH * 0.36);
+          const visibleBottom = winH - kbH - 76;
+          if (y + h > visibleBottom && mainScrollRef.current && typeof mainScrollRef.current.scrollTo === 'function') {
+            const delta = y + h - visibleBottom + 24;
+            mainScrollRef.current.scrollTo({
+              y: Math.max(0, scrollOffsetYRef.current + delta),
+              animated: true,
+            });
+          }
+        });
+      } catch {}
+    }, 220);
+  };
+
+  // Unlimited Paginated Notifications & History (Never capped at 60/40 — Issue #1)
+  const [pagedNotifs, setPagedNotifs] = useState([]);
+  const [notifHasMore, setNotifHasMore] = useState(false);
+  const [notifLoadingMore, setNotifLoadingMore] = useState(false);
+  const [notifCounts, setNotifCounts] = useState({ unread: 0, read: 0, total: 0 });
+  const [pagedHistory, setPagedHistory] = useState([]);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const [historyTotalCount, setHistoryTotalCount] = useState(0);
+
+  const loadNotificationsPage = async (tab = notifTab, offset = 0, append = false) => {
+    if (!currentUserId) return;
+    setNotifLoadingMore(true);
+    try {
+      const res = await fetch(
+        `${apiBase}/user/notifications?userId=${currentUserId}&tab=${encodeURIComponent(tab)}&limit=50&offset=${offset}`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const rows = Array.isArray(data.notifications) ? data.notifications : [];
+        setNotifCounts({
+          unread: Number(data.unreadCount ?? 0),
+          read: Number(data.readCount ?? 0),
+          total: Number(data.unreadCount ?? 0) + Number(data.readCount ?? 0),
+        });
+        setNotifHasMore(Boolean(data.hasMore));
+        setPagedNotifs((prev) => {
+          if (!append) return rows;
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+        });
+      }
+    } catch {
+      // Fallback to bootstrap notifications gracefully
+    } finally {
+      setNotifLoadingMore(false);
+    }
+  };
+
+  const loadHistoryPage = async (offset = 0, append = false) => {
+    if (!currentUserId) return;
+    setHistoryLoadingMore(true);
+    try {
+      const res = await fetch(`${apiBase}/user/history?userId=${currentUserId}&limit=50&offset=${offset}`);
+      if (res.ok) {
+        const data = await res.json();
+        const rows = Array.isArray(data.history) ? data.history : [];
+        setHistoryTotalCount(Number(data.total ?? rows.length));
+        setHistoryHasMore(Boolean(data.hasMore));
+        setPagedHistory((prev) => {
+          if (!append) return rows;
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+        });
+      }
+    } catch {
+      // Fallback to bootstrap history gracefully
+    } finally {
+      setHistoryLoadingMore(false);
+    }
+  };
+
+  useEffect(() => {
+    if (screenId === 'FD-32' && currentUserId) {
+      loadNotificationsPage(notifTab, 0, false);
+    }
+  }, [screenId, notifTab, currentUserId, mobileData?.unreadNotificationCount, mobileData?.totalNotificationCount]);
+
+  useEffect(() => {
+    if (screenId === 'FD-33' && currentUserId) {
+      loadHistoryPage(0, false);
+    }
+  }, [screenId, currentUserId, mobileData?.totalHistoryCount]);
 
   // Custom floor input for FD-23 & FD-25 (UA-124)
   const [customFloorInput, setCustomFloorInput] = useState('');
@@ -1191,7 +1318,7 @@ export default function MobileUserApp() {
   // ==========================================================================
   // REAL-TIME LIVE MONITORING SYNC (Fire Alarm, Panel Offline/Online, Low Batt)
   // ==========================================================================
-  const lastIncidentIdRef = useRef(null);
+  const lastIncidentTriggerKeyRef = useRef(null);
   const panelStatusMapRef = useRef(new Map());
   const lastBannerNotifIdRef = useRef(0);
   const reopenedBannerCheckedRef = useRef(false);
@@ -1269,27 +1396,39 @@ export default function MobileUserApp() {
   useEffect(() => {
     if (!currentUserId) return;
 
-    // 1. Live Fire Alarm / Call Point Triggered (N-01 / N-02 -> Auto-open FD-29 & Activate Mobile Siren)
+    // 1. Live Fire Alarm / Call Point Triggered across ANY user panel (N-01 / N-02 -> Auto-open FD-29 & Activate Mobile Siren — Issue #3)
+    const liveTrigKey = activeIncident
+      ? `${activeIncident.id}:${activeIncident.raised_at || activeIncident.raised_pkt || ''}`
+      : null;
     if (
-      activePanel &&
       activeIncident &&
       !activeIncident.siren_silenced &&
-      !silencedIncidentIdsRef.current.has(activeIncident.id)
+      liveTrigKey &&
+      !silencedTriggerKeysRef.current.has(liveTrigKey)
     ) {
-      if (lastIncidentIdRef.current !== activeIncident.id) {
-        lastIncidentIdRef.current = activeIncident.id;
-        triggerMobileSiren(true);
-        setActivePushBanner({
-          code: 'N-01',
-          title: `FIRE ALARM — ${activePanel.panel_name} (${activePanel.city || 'Lahore'})`,
-          body: `${activeIncident.primary_floor} • ${activeIncident.primary_room} triggered!`,
-          tone: 'danger',
-          targetScreen: 'FD-29',
-        });
-        setScreenId('FD-29');
+      if (lastIncidentTriggerKeyRef.current !== liveTrigKey || screenId !== 'FD-29') {
+        const shouldAlert = lastIncidentTriggerKeyRef.current !== liveTrigKey;
+        lastIncidentTriggerKeyRef.current = liveTrigKey;
+        setAlarmOverlayIncident(activeIncident);
+        if (activeIncident.panel_id && Number(selectedPanelId) !== Number(activeIncident.panel_id)) {
+          setSelectedPanelId(Number(activeIncident.panel_id));
+        }
+        if (shouldAlert) {
+          triggerMobileSiren(true);
+          setActivePushBanner({
+            code: 'N-01',
+            title: `FIRE ALARM — ${activeIncident.panel_name || activePanel?.panel_name || 'Panel'} (${activeIncident.city || activePanel?.city || 'Lahore'})`,
+            body: `${activeIncident.primary_floor} • ${activeIncident.primary_room} triggered!`,
+            tone: 'danger',
+            targetScreen: 'FD-29',
+          });
+          setScreenId('FD-29');
+        }
       }
-    } else if (!activeIncident || activeIncident.siren_silenced || silencedIncidentIdsRef.current.has(activeIncident?.id)) {
-      if (!activeIncident) lastIncidentIdRef.current = null;
+    } else if (!activeIncident || activeIncident.siren_silenced || (liveTrigKey && silencedTriggerKeysRef.current.has(liveTrigKey))) {
+      if (!activeIncident || activeIncident.siren_silenced) {
+        lastIncidentTriggerKeyRef.current = null;
+      }
       if (sirenPlaying && screenId !== 'FD-39') setSirenPlaying(false);
     }
 
@@ -1318,7 +1457,14 @@ export default function MobileUserApp() {
       }
       statusMap.set(p.id, p.status);
     }
-  }, [currentUserId, panels, activePanel?.id, activeIncident?.id, activeIncident?.siren_silenced]);
+  }, [
+    currentUserId,
+    panels,
+    activePanel?.id,
+    activeIncident?.id,
+    activeIncident?.raised_at,
+    activeIncident?.siren_silenced,
+  ]);
 
   // ==========================================================================
   // INSTANT WEBSOCKET EVENT HANDLER (Panel <-> Server <-> Mobile App < 100ms)
@@ -1457,20 +1603,47 @@ export default function MobileUserApp() {
       }
     } else if (ev === 'ALARM_TRIGGERED') {
       const incId = lastWsEvent.incident_id ? Number(lastWsEvent.incident_id) : null;
-      if (incId && silencedIncidentIdsRef.current.has(incId)) {
+      const wsTrigKey = `${incId || lastWsEvent.panel_db_id || 'p'}:${lastWsEvent.raised_at || lastWsEvent.timestamp || ''}`;
+      if (silencedTriggerKeysRef.current.has(wsTrigKey)) {
         return;
+      }
+      lastIncidentTriggerKeyRef.current = wsTrigKey;
+      const overlayInc = lastWsEvent.incident
+        ? {
+            ...lastWsEvent.incident,
+            panel_id: lastWsEvent.panel_db_id || lastWsEvent.incident.panel_id,
+            panel_uid: lastWsEvent.panel_id || lastWsEvent.incident.panel_uid,
+            panel_name: lastWsEvent.panel_name || lastWsEvent.incident.panel_name,
+            city: lastWsEvent.city || lastWsEvent.incident.city,
+            primary_floor: lastWsEvent.floor_name || lastWsEvent.incident.primary_floor,
+            primary_room: lastWsEvent.sensor_name || lastWsEvent.incident.primary_room,
+            raised_at: lastWsEvent.raised_at || lastWsEvent.incident.raised_at,
+            raised_pkt: lastWsEvent.raised_pkt || lastWsEvent.incident.raised_pkt || 'Just now',
+            siren_silenced: false,
+          }
+        : {
+            id: incId,
+            panel_id: lastWsEvent.panel_db_id || activePanel?.id || null,
+            panel_uid: lastWsEvent.panel_id || activePanel?.panel_uid || '',
+            panel_name: lastWsEvent.panel_name || activePanel?.panel_name || 'Panel',
+            city: lastWsEvent.city || activePanel?.city || 'Lahore',
+            primary_floor: lastWsEvent.floor_name || '1st Floor',
+            primary_room: lastWsEvent.sensor_name || 'Sensor',
+            raised_at: lastWsEvent.raised_at || String(lastWsEvent.timestamp || Date.now()),
+            raised_pkt: lastWsEvent.raised_pkt || 'Just now',
+            siren_silenced: false,
+          };
+      setAlarmOverlayIncident(overlayInc);
+      if (lastWsEvent.panel_db_id) {
+        setSelectedPanelId(Number(lastWsEvent.panel_db_id));
       }
       if (lastWsEvent.siren_active !== false) {
         triggerMobileSiren(true);
       } else {
         setSirenPlaying(false);
       }
-      const alarmTitle = `🔥 FIRE ALARM — ${lastWsEvent.panel_name || activePanel?.panel_name || 'Panel'} (${
-        lastWsEvent.city || activePanel?.city || 'Lahore'
-      })`;
-      const alarmBody = `${lastWsEvent.floor_name || '1st Floor'} • ${
-        lastWsEvent.sensor_name || 'Sensor'
-      } triggered!`;
+      const alarmTitle = `🔥 FIRE ALARM — ${overlayInc.panel_name} (${overlayInc.city || 'Lahore'})`;
+      const alarmBody = `${overlayInc.primary_floor} • ${overlayInc.primary_room} triggered!`;
       setActivePushBanner({
         code: lastWsEvent.device_type === 'call' ? 'N-02' : 'N-01',
         title: alarmTitle,
@@ -1488,12 +1661,19 @@ export default function MobileUserApp() {
       }
       setScreenId('FD-29');
     } else if (ev === 'SIREN_SILENCED') {
-      if (lastWsEvent.incident_id) {
-        silencedIncidentIdsRef.current.add(Number(lastWsEvent.incident_id));
+      const curInc = alarmOverlayIncident || activeIncident;
+      if (curInc?.id) {
+        silencedTriggerKeysRef.current.add(`${curInc.id}:${curInc.raised_at || curInc.raised_pkt || ''}`);
+      }
+      if (lastIncidentTriggerKeyRef.current) {
+        silencedTriggerKeysRef.current.add(lastIncidentTriggerKeyRef.current);
       }
       setSirenPlaying(false);
-      refreshData();
+      setActivePushBanner((prev) => (prev && (prev.code === 'N-01' || prev.code === 'N-02') ? null : prev));
+      refreshData(currentUserId, selectedPanelId, true);
       if (screenId === 'FD-29') {
+        if (curInc) setLastSilencedSummary(`${curInc.primary_floor} • ${curInc.primary_room}`);
+        setAlarmOverlayIncident(null);
         setScreenId('FD-30');
       }
     } else if (ev === 'PANEL_OFFLINE') {
@@ -2484,16 +2664,18 @@ export default function MobileUserApp() {
   }
 
   return (
+    <KeyboardFocusContext.Provider value={handleFieldFocus}>
     <KeyboardAvoidingView
       style={[
         styles.root,
         {
           backgroundColor: screenBg,
           paddingTop: topInset,
-          paddingBottom: bottomInset,
+          paddingBottom: keyboardHeight > 0 ? 4 : bottomInset,
         },
       ]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? topInset : 0}
     >
       <StatusBar
         barStyle={isDarkScreen ? 'light-content' : 'dark-content'}
@@ -2601,8 +2783,15 @@ export default function MobileUserApp() {
       )}
 
       <ScrollView
+        ref={mainScrollRef}
         style={{ flex: 1 }}
         scrollEnabled={!mapDragging}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        onScroll={(e) => {
+          scrollOffsetYRef.current = e?.nativeEvent?.contentOffset?.y || 0;
+        }}
+        scrollEventThrottle={16}
         refreshControl={
           currentUserId && !['FD-01', 'FD-10', 'FD-29'].includes(screenId) ? (
             <RefreshControl
@@ -2625,7 +2814,7 @@ export default function MobileUserApp() {
           {
             paddingHorizontal: hPad,
             paddingTop: isCompact ? 12 : 18,
-            paddingBottom: isCompact ? 18 : 28,
+            paddingBottom: (isCompact ? 18 : 28) + (keyboardHeight > 0 ? keyboardHeight + 56 : 0),
           },
         ]}
         keyboardShouldPersistTaps="handled"
@@ -5337,49 +5526,92 @@ export default function MobileUserApp() {
                 <Text style={{ fontSize: 40, fontWeight: '900', color: C.white, marginTop: 24 }}>
                   FIRE ALARM!
                 </Text>
-                <Text style={{ fontSize: 19, fontWeight: '800', color: '#FEE2E2', marginTop: 6 }}>
-                  {activeIncident?.panel_name || activePanel?.panel_name || 'Panel'} •{' '}
-                  {activeIncident?.city || activePanel?.city || 'Lahore'}
-                </Text>
+                {(() => {
+                  const displayAlarm = alarmOverlayIncident || activeIncident;
+                  return (
+                    <>
+                      <Text style={{ fontSize: 19, fontWeight: '800', color: '#FEE2E2', marginTop: 6 }}>
+                        {displayAlarm?.panel_name || activePanel?.panel_name || 'Panel'} •{' '}
+                        {displayAlarm?.city || activePanel?.city || 'Lahore'}
+                      </Text>
 
-                <View
-                  style={{
-                    width: '100%',
-                    borderRadius: 18,
-                    backgroundColor: 'rgba(255,255,255,0.18)',
-                    paddingVertical: 20,
-                    paddingHorizontal: 16,
-                    alignItems: 'center',
-                    marginTop: 22,
-                  }}
-                >
-                  <Text style={{ fontSize: 19, fontWeight: '900', color: C.white }}>
-                    {activeIncident
-                      ? `${activeIncident.primary_floor} • ${activeIncident.primary_room}`
-                      : `${sensors[0]?.floor_name || '1st Floor'} • ${sensors[0]?.display_name || 'Sensor'}`}
-                  </Text>
-                  <Text style={{ fontSize: 14, fontWeight: '700', color: '#FEE2E2', marginTop: 8 }}>
-                    Triggered {activeIncident?.raised_pkt || 'Just now'}
-                  </Text>
-                </View>
+                      <View
+                        style={{
+                          width: '100%',
+                          borderRadius: 18,
+                          backgroundColor: 'rgba(255,255,255,0.18)',
+                          paddingVertical: 20,
+                          paddingHorizontal: 16,
+                          alignItems: 'center',
+                          marginTop: 22,
+                        }}
+                      >
+                        <Text style={{ fontSize: 19, fontWeight: '900', color: C.white }}>
+                          {displayAlarm
+                            ? `${displayAlarm.primary_floor} • ${displayAlarm.primary_room}`
+                            : `${sensors[0]?.floor_name || '1st Floor'} • ${sensors[0]?.display_name || 'Sensor'}`}
+                        </Text>
+                        <Text style={{ fontSize: 14, fontWeight: '700', color: '#FEE2E2', marginTop: 8 }}>
+                          Triggered {displayAlarm?.raised_pkt || 'Just now'}
+                        </Text>
+                      </View>
+                    </>
+                  );
+                })()}
               </View>
 
               <TouchableOpacity
                 activeOpacity={0.88}
                 onPress={async () => {
                   setSirenPlaying(false);
-                  if (activeIncident?.id) {
-                    // Prevent 2s poll or duplicate RF packet from re-opening FD-29 (Manual #5)
-                    silencedIncidentIdsRef.current.add(Number(activeIncident.id));
-                    try {
-                      await apiRequest(`/incidents/${activeIncident.id}/silence-siren`, 'POST', {
+                  const liveInc =
+                    (alarmOverlayIncident && !alarmOverlayIncident.siren_silenced ? alarmOverlayIncident : null) ||
+                    (activeIncident && !activeIncident.siren_silenced ? activeIncident : null) ||
+                    alarmOverlayIncident ||
+                    activeIncident;
+                  const targetPanelId = Number(liveInc?.panel_id || activePanel?.id || selectedPanelId || 0);
+                  const targetPanelObj = panels.find((p) => Number(p.id) === targetPanelId) || activePanel;
+                  if (liveInc?.id) {
+                    const tKey = `${liveInc.id}:${liveInc.raised_at || liveInc.raised_pkt || ''}`;
+                    silencedTriggerKeysRef.current.add(tKey);
+                  }
+                  if (lastIncidentTriggerKeyRef.current) {
+                    silencedTriggerKeysRef.current.add(lastIncidentTriggerKeyRef.current);
+                  }
+                  setLastSilencedSummary(
+                    liveInc ? `${liveInc.primary_floor} • ${liveInc.primary_room}` : (targetPanelObj?.panel_name || 'Panel')
+                  );
+                  if (targetPanelObj?.panel_uid) {
+                    sendWsCommand({
+                      cmd: 'SILENCE_SIREN',
+                      panel_id: targetPanelObj.panel_uid,
+                      timestamp: Math.floor(Date.now() / 1000),
+                    });
+                  }
+                  try {
+                    if (liveInc?.id) {
+                      await apiRequest(`/incidents/${liveInc.id}/silence-siren`, 'POST', {
                         userId: currentUserId,
                       });
-                    } catch {}
+                    } else if (targetPanelId) {
+                      await apiRequest(`/panels/${targetPanelId}/silence-siren`, 'POST', {
+                        userId: currentUserId,
+                      });
+                    }
+                  } catch {
+                    if (targetPanelId) {
+                      try {
+                        await apiRequest(`/panels/${targetPanelId}/silence-siren`, 'POST', {
+                          userId: currentUserId,
+                        });
+                      } catch {}
+                    }
                   }
-                  showToast('Siren silenced from app');
+                  setAlarmOverlayIncident(null);
+                  setActivePushBanner((prev) => (prev && (prev.code === 'N-01' || prev.code === 'N-02') ? null : prev));
+                  showToast('Siren silenced — command sent to hardware panel');
                   setScreenId('FD-30');
-                  refreshData();
+                  refreshData(currentUserId, targetPanelId || selectedPanelId, true);
                 }}
                 style={{
                   width: '100%',
@@ -5416,9 +5648,10 @@ export default function MobileUserApp() {
                   Siren Silenced
                 </Text>
                 <Text style={{ fontSize: 14, fontWeight: '600', color: C.sub, marginTop: 6 }}>
-                  {activeIncident
-                    ? `${activeIncident.primary_floor} • ${activeIncident.primary_room}`
-                    : `${activePanel?.panel_name || 'Panel'}`}
+                  {lastSilencedSummary ||
+                    (activeIncident
+                      ? `${activeIncident.primary_floor} • ${activeIncident.primary_room}`
+                      : `${activePanel?.panel_name || 'Panel'}`)}
                 </Text>
 
                 <View
@@ -5460,13 +5693,26 @@ export default function MobileUserApp() {
               FD-32: LIVE NOTIFICATION CENTER (Light Mode • Unread / Read Tabs • No Delete)
              ================================================================ */}
           {screenId === 'FD-32' && (() => {
-            const unreadList = notifications.filter((n) => !n.is_read);
-            const readList = notifications.filter((n) => Boolean(n.is_read));
-            const displayedList = notifTab === 'read' ? readList : unreadList;
+            const fallbackUnread = notifications.filter((n) => !n.is_read);
+            const fallbackRead = notifications.filter((n) => Boolean(n.is_read));
+            const totalUnread = Math.max(
+              notifCounts.unread,
+              Number(mobileData?.unreadNotificationCount ?? fallbackUnread.length)
+            );
+            const totalRead = Math.max(
+              notifCounts.read,
+              Number(mobileData?.readNotificationCount ?? fallbackRead.length)
+            );
+            const displayedList =
+              pagedNotifs.length > 0 || notifCounts.total > 0
+                ? pagedNotifs
+                : notifTab === 'read'
+                ? fallbackRead
+                : fallbackUnread;
             return (
             <View>
               {renderTopBar(
-                `Notifications${unreadNotificationCount > 0 ? ` (${unreadNotificationCount})` : ''}`,
+                `Notifications${totalUnread > 0 ? ` (${totalUnread})` : ''}`,
                 () => setScreenId(panels.length > 0 ? 'FD-15' : 'FD-08'),
                 <TouchableOpacity
                   onPress={() => {
@@ -5488,7 +5734,7 @@ export default function MobileUserApp() {
                 </TouchableOpacity>
               )}
 
-              {/* Separate Unread & Read Tab Switcher (Light Mode) */}
+              {/* Separate Unread & Read Tab Switcher (Light Mode • Unlimited Uncapped Totals — Issue #1) */}
               <View
                 style={{
                   flexDirection: 'row',
@@ -5521,7 +5767,7 @@ export default function MobileUserApp() {
                       color: notifTab === 'unread' ? C.white : C.sub,
                     }}
                   >
-                    Unread ({unreadList.length})
+                    Unread ({totalUnread})
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -5544,7 +5790,7 @@ export default function MobileUserApp() {
                       color: notifTab === 'read' ? C.white : C.sub,
                     }}
                   >
-                    Read ({readList.length})
+                    Read ({totalRead})
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -5561,14 +5807,14 @@ export default function MobileUserApp() {
               >
                 <Text style={{ fontSize: 12.5, fontWeight: '700', color: C.sub }}>
                   {notifTab === 'unread'
-                    ? unreadList.length > 0
-                      ? `${unreadList.length} unread notification${unreadList.length === 1 ? '' : 's'}`
+                    ? totalUnread > 0
+                      ? `${totalUnread} unread notification${totalUnread === 1 ? '' : 's'}`
                       : 'All caught up'
-                    : `${readList.length} read notification${readList.length === 1 ? '' : 's'}`}
+                    : `${totalRead} read notification${totalRead === 1 ? '' : 's'}`}
                 </Text>
                 {notifTab === 'unread' && (
                   <TouchableOpacity
-                    disabled={unreadList.length === 0}
+                    disabled={totalUnread === 0}
                     onPress={async () => {
                       try {
                         await apiRequest('/notifications/mark-all-read', 'POST', {
@@ -5576,23 +5822,24 @@ export default function MobileUserApp() {
                         });
                         showToast('All notifications marked as read');
                         refreshData();
+                        loadNotificationsPage(notifTab, 0, false);
                       } catch {}
                     }}
                     style={{
                       paddingHorizontal: 12,
                       paddingVertical: 7,
                       borderRadius: 10,
-                      backgroundColor: unreadList.length > 0 ? C.blue : C.cardAlt,
+                      backgroundColor: totalUnread > 0 ? C.blue : C.cardAlt,
                       borderWidth: 1,
-                      borderColor: unreadList.length > 0 ? C.blue : C.border,
-                      opacity: unreadList.length > 0 ? 1 : 0.55,
+                      borderColor: totalUnread > 0 ? C.blue : C.border,
+                      opacity: totalUnread > 0 ? 1 : 0.55,
                     }}
                   >
                     <Text
                       style={{
                         fontSize: 12,
                         fontWeight: '800',
-                        color: unreadList.length > 0 ? C.white : C.muted,
+                        color: totalUnread > 0 ? C.white : C.muted,
                       }}
                     >
                       ✓ Mark All Read
@@ -5771,6 +6018,17 @@ export default function MobileUserApp() {
                   );
                 })
               )}
+              {notifHasMore && (
+                <View style={{ marginTop: 6, marginBottom: 10 }}>
+                  <ASButton
+                    label={notifLoadingMore ? 'Loading older notifications…' : 'Load Older Notifications'}
+                    tone="softBlue"
+                    height={46}
+                    loading={notifLoadingMore}
+                    onPress={() => loadNotificationsPage(notifTab, pagedNotifs.length, true)}
+                  />
+                </View>
+              )}
             </View>
             );
           })()}
@@ -5797,7 +6055,8 @@ export default function MobileUserApp() {
               </View>
 
               {(() => {
-                const validEvents = history
+                const sourceHistory = pagedHistory.length > 0 ? pagedHistory : history;
+                const validEvents = sourceHistory
                   .filter(
                     (h) =>
                       h.event_type !== 'sensor_offline' &&
@@ -5935,6 +6194,17 @@ export default function MobileUserApp() {
                   </View>
                 ));
               })()}
+              {historyHasMore && (
+                <View style={{ marginTop: 6, marginBottom: 10 }}>
+                  <ASButton
+                    label={historyLoadingMore ? 'Loading older history…' : `Load Older History (${pagedHistory.length}/${historyTotalCount})`}
+                    tone="softBlue"
+                    height={46}
+                    loading={historyLoadingMore}
+                    onPress={() => loadHistoryPage(pagedHistory.length, true)}
+                  />
+                </View>
+              )}
             </View>
           )}
 
@@ -7052,6 +7322,7 @@ export default function MobileUserApp() {
         </View>
       </Modal>
     </KeyboardAvoidingView>
+    </KeyboardFocusContext.Provider>
   );
 }
 
